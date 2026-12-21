@@ -34,7 +34,7 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
     elif entity_type == "product":
         _required_text(payload, "name")
         _currency(payload)
-        _decimal(payload.get("quantity", 0), "product quantity", allow_zero=True)
+        _decimal(payload.get("quantity", 0), "product quantity", allow_zero=True, scale=3)
         _decimal(payload.get("sale_price", 0), "product sale_price", allow_zero=True)
         _decimal(payload.get("cost_price", 0), "product cost_price", allow_zero=True)
         _optional_text(payload, "barcode", max_length=100)
@@ -73,14 +73,15 @@ def _currency(payload: dict[str, Any]) -> None:
         raise ValueError("currency must be UZS or USD")
 
 
-def _decimal(value: Any, field: str, *, allow_zero: bool) -> Decimal:
+def _decimal(value: Any, field: str, *, allow_zero: bool, scale: int = 2) -> Decimal:
     try:
         number = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"{field} must be a valid decimal number")
-    if not number.is_finite() or abs(number) > Decimal("9999999999999999.99") or number < 0 or (not allow_zero and number == 0):
+    maximum = Decimal(10) ** (18 - scale) - Decimal(1).scaleb(-scale)
+    if not number.is_finite() or abs(number) > maximum or number < 0 or (not allow_zero and number == 0):
         comparator = "non-negative" if allow_zero else "greater than zero"
         raise ValueError(f"{field} must be {comparator}")
-    if number.as_tuple().exponent < -3:
+    if number.as_tuple().exponent < -scale:
         raise ValueError(f"{field} has too many decimal places")
     return number
