@@ -120,14 +120,30 @@ def _request_hash(operation: SyncOperationInput) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _visible_to_role(role: str, change: SyncChange) -> bool:
-    if role == "employee":
-        return False
+def _visible_to_role(role: str, change: SyncChange, permissions: str = "{}") -> bool:
+    permission_by_change = {
+        "client": "view_customers",
+        "product": "view_products",
+        "employee": "view_employees",
+        "cash_entry": "cash_operations",
+    }
+    if change.entity_type == "transaction":
+        permission = "view_payments" if change.payload.get("kind") == "payment" else "view_debts"
+    else:
+        permission = permission_by_change.get(change.entity_type)
+    try:
+        overrides = json.loads(permissions or "{}")
+    except (TypeError, ValueError):
+        overrides = {}
+    if isinstance(overrides, dict) and permission in overrides:
+        return overrides[permission] is True
+    if role in {"owner", "manager"}:
+        return True
     if role == "cashier":
-        if change.entity_type == "cash_entry":
-            return True
-        return change.entity_type == "transaction" and change.payload.get("kind") == "payment"
-    return True
+        return change.entity_type == "cash_entry" or (
+            change.entity_type == "transaction" and change.payload.get("kind") == "payment"
+        )
+    return False
 
 
 @router.post("/devices", response_model=DeviceRead)
@@ -411,7 +427,7 @@ async def pull_changes(
     scanned = list(rows.all())
     has_more = len(scanned) > limit
     scanned_page = scanned[:limit]
-    page = [item for item in scanned_page if _visible_to_role(ctx.role, item)]
+    page = [item for item in scanned_page if _visible_to_role(ctx.role, item, ctx.permissions)]
     next_sequence = scanned_page[-1].id if scanned_page else sequence
     return PullResponse(
         changes=[
