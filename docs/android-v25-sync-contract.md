@@ -140,3 +140,18 @@ These tables are created with `CREATE TABLE IF NOT EXISTS` inside the existing s
 The backend now rejects transaction kinds other than `debt` and `payment`, and cash directions other than canonical `in` and `out`. Android/localized labels must be converted to these canonical values before enqueueing an operation. Financial amounts and prices are validated against two decimal places and the Numeric(18,2) range; product quantity permits three decimal places to match Numeric(18,3). Currency is restricted to UZS and USD. Optional note, due-date, barcode, supplier, phone, and salary-type fields are length-checked.
 
 Automated tests cover invalid transaction kinds, invalid cash directions, money precision, and product quantity precision. This hardening validates payload shape only; it does not complete relational projection or prove end-to-end sync correctness.
+
+## 12. Initial Android outbox capture (in progress)
+
+The Android feature branch now writes initial V25 outbox operations for newly created/changed records through these database helper paths:
+
+- Client upserts from direct client save and debt/payment flows. The payload carries profile metadata and deliberately leaves opening balances empty; the current local balance can include historical transactions and must not be re-imported as an opening balance without reconciliation.
+- Debt/payment transactions created through the central transaction insert helper. Local labels are normalized to backend values (Chiqim becomes debt; Kirim becomes payment), and the transaction payload references the client's unchanged SQLite ID.
+- Newly added products.
+- Newly added cash entries, including the automatic cash mirror created for a payment.
+- Newly added employees, using the local numeric ID as the stable legacy ID.
+
+Pending mutable client/product/employee upserts are coalesced before transmission, and the last acknowledged server version is read from sync_entity_map when a new operation is created. Financial transaction and cash-entry operations remain separate append-only records.
+
+**Current limitation:** this is only the first capture layer. Some legacy mutation paths (profile edits, bulk import/restore, product stock edits, transaction status/reversal and other direct SQL writes) still need explicit mapping. The current implementation does not yet provide the end-to-end SQLite transaction guarantee for every business write plus outbox insert. No WorkManager sender, V25 authentication flow, device registration UI, pull reconciliation, or automatic upload is enabled. Existing V24 records are not backfilled. Do not enable production sync until these gaps are closed and tested on a disposable database copy.
+
