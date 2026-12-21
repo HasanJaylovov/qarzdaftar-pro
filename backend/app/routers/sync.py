@@ -121,6 +121,9 @@ def _request_hash(operation: SyncOperationInput) -> str:
 
 
 def _visible_to_role(role: str, change: SyncChange, permissions: str = "{}") -> bool:
+    # Owners must retain full tenant visibility; membership overrides only restrict staff roles.
+    if role == "owner":
+        return True
     permission_by_change = {
         "client": "view_customers",
         "product": "view_products",
