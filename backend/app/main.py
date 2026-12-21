@@ -1,24 +1,21 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-
 from app.core.config import settings
 from app.routers.auth import router as auth_router
+from app.routers.clients import router as clients_router
+from app.routers.members import router as members_router
+from app.routers.transactions import router as transactions_router
 
-app = FastAPI(title=settings.app_name, version="0.2.0")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origin_list,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
-)
+app = FastAPI(title=settings.app_name, version="0.4.0")
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=True, allow_methods=["GET", "POST", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type", "Idempotency-Key"])
 app.include_router(auth_router, prefix=settings.api_v1_prefix)
-
+app.include_router(clients_router, prefix=settings.api_v1_prefix)
+app.include_router(members_router, prefix=settings.api_v1_prefix)
+app.include_router(transactions_router, prefix=settings.api_v1_prefix)
 
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "qarzfy-v25-api"}
-
 
 @app.get(f"{settings.api_v1_prefix}/health", tags=["health"])
 async def api_health() -> dict[str, str]:

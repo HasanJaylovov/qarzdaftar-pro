@@ -15,35 +15,35 @@ cp .env.example .env
 uvicorn app.main:app --reload
 ```
 
-Health checks:
-- `GET /health`
-- `GET /api/v1/health`
+## Database migrations
+
+Set `DATABASE_URL` to a PostgreSQL connection string using the `postgresql+asyncpg://` scheme. Apply reviewed migrations explicitly:
+
+```bash
+alembic upgrade head
+```
+
+The application does not create tables at startup. The initial migration creates tables from the declared SQLAlchemy metadata. Review schema changes and back up any database before applying migrations.
 
 ## Implemented API routes
 
 - `POST /api/v1/auth/register` — create an owner account and its first store.
 - `POST /api/v1/auth/login` — authenticate by phone and password; users with multiple store memberships must select a store.
-- `GET /api/v1/clients` and `GET /api/v1/clients/{id}` — list or read clients in the authenticated store.
-- `POST /api/v1/clients` — create a client (owner/manager).
-- `POST /api/v1/transactions/debt` — append a debt entry (owner/manager).
-- `POST /api/v1/transactions/payment` — append a payment entry (owner/manager/cashier).
-- `GET /api/v1/transactions` — list recent ledger entries in the authenticated store.
+- `GET /api/v1/members` — owner/manager view of store memberships.
+- `POST /api/v1/members` — owner creates manager, cashier, or employee account.
+- `PATCH /api/v1/members/{id}/block` — owner blocks/unblocks a member.
+- `GET /api/v1/clients`, `GET /api/v1/clients/{id}`, `POST /api/v1/clients`.
+- `POST /api/v1/transactions/debt`, `POST /api/v1/transactions/payment`, `GET /api/v1/transactions`.
 
-Debt/payment requests require an `Idempotency-Key` header so a retried mobile request does not create duplicate ledger entries.
-
-## Database
-
-The SQLAlchemy models are in `app/models.py`. The API deliberately does not create or migrate database tables at application startup. Alembic migrations must be reviewed and applied explicitly after a staging database exists.
-
-Set `DATABASE_URL` to a PostgreSQL connection string using the `postgresql+asyncpg://` scheme.
+Debt/payment requests require an `Idempotency-Key` header.
 
 ## Security notes
 
-- Set a unique, randomly generated `JWT_SECRET` (32+ characters) in the deployment environment.
+- Set a unique, randomly generated `JWT_SECRET` (32+ characters) in deployment environment variables.
 - Never commit real secrets or a populated `.env`.
-- Tenant context is resolved from a verified access token and an active, unblocked membership. API handlers use `TenantContext.store_id`; request-body tenant IDs are not accepted as authority.
-- Financial records are append-oriented. Corrections should be represented as reversal/adjustment entries rather than destructive edits.
-- Role checks are provided by `require_roles`; fine-grained permission JSON and staff management are not yet wired to endpoints.
+- Tenant context comes from the verified token and active membership; handlers scope all data by `TenantContext.store_id`.
+- Only the owner can create or block employee memberships. Managers can view memberships but cannot grant elevated roles.
+- Fine-grained permission JSON is stored but not yet enforced by endpoint guards.
 - No production database, Render service, or deployment is configured by this scaffold.
 
 ## Tests
