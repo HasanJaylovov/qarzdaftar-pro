@@ -1,0 +1,106 @@
+# QarzFy V25 Android Offline Sync Contract
+
+Status: implementation contract only. No Android database or network behavior is changed by this document.
+
+## 1. Safety invariants
+- V24 remains local-first. A local write must commit successfully before any network request is attempted.
+- Existing qarzfy_master_permanent.db and its rows must never be deleted, recreated, or overwritten by a failed sync.
+- Do not reuse the V24 PythonAnywhere subscription/admin endpoints as V25 ledger endpoints.
+- Do not upload existing V24 data automatically. First provide a migration preview, explicit owner confirmation, and a verified backup.
+- Every server mutation must be idempotent. Retrying a request must not create a second debt, payment, or cash movement.
+- Every server read and write is scoped from the authenticated membership; the Android client must not choose or override a store_id for authorization.
+- Server responses must not blindly replace local rows. Reconciliation must be explicit and conflict-aware.
+
+## 2. Existing V24 SQLite data model
+The current Android database helper uses database name qarzfy_master_permanent.db, SQLiteOpenHelper schema version 5.
+
+Tables currently created by the app:
+- users: local account and store metadata.
+- clients: local numeric ID, name, phone, USD/UZS balances, folder, due date, created timestamp, supplier flag, address.
+- transactions: local numeric ID, transaction ID, kind, person name/phone, amount, currency, date, due date, note, status, supplier flag.
+- products: local numeric ID, name, barcode, quantity, unit, cost/sale price, currency, supplier.
+- kassa: local numeric ID, type, category, amount, currency, payment type, date, note, creator.
+- employees: local numeric ID, name, phone, role, salary type.
+
+V25 migration must be additive. Use a database version bump and CREATE TABLE IF NOT EXISTS for sync metadata. Do not change or reinterpret existing primary keys.
+
+## 3. Required V25 API contract before Android integration
+The current V25 backend has authentication, clients, debt/payment, products, cash, and reports routes. It does not yet expose a complete offline synchronization protocol. The following endpoints are required before wiring WorkManager:
+
+### Push
+POST /api/v1/sync/push
+- Requires a valid access token.
+- Accepts a bounded batch of pending operations.
+- Each operation carries a stable UUID operation_id, entity type, operation type, local entity ID, client-generated timestamp, and payload.
+- Server stores operation receipt and result atomically with the business mutation.
+- Repeated operation_id with the same payload returns the original result; the same ID with a different payload returns HTTP 409.
+- Response reports each operation independently: accepted, already_applied, conflict, or rejected, with server entity ID and actionable error details.
+- A batch failure must not silently discard operations that were not processed.
+
+### Pull
+GET /api/v1/sync/pull?cursor=<opaque-cursor>&limit=<bounded-limit>
+- Returns changes visible to the authenticated store membership only.
+- Uses a stable opaque cursor; timestamps alone are not sufficient for reliable pagination.
+- Includes tombstones or explicit archival events so deleted/archived records can be reconciled without destructive guessing.
+- Returns a next cursor and has_more flag.
+- Pull must be repeatable and safe to retry.
+
+### Device registration
+POST /api/v1/sync/devices
+- Registers a stable installation UUID and app version.
+- Does not use hardware identifiers.
+- Allows the owner to revoke a lost device without affecting other devices.
+
+## 4. Data contract gaps to close on the backend
+The Android V24 ledger contains fields that are not represented in the current V25 API models. Before sync implementation, add and validate:
+- Client fields: legacy_id, supplier/customer classification, address, folder, due date, created timestamp, opening balances per currency.
+- Transaction fields: legacy transaction ID, currency, date, due date, status, supplier flag, original kind, note, and stable idempotency key.
+- Product fields: legacy ID, barcode/SKU, cost price, sale price, currency, quantity, unit, supplier.
+- Cash fields: legacy ID, payment type, date, creator label, note, category, direction, currency.
+- Employee records and role/permission mapping, if employee data is part of migration.
+
+Money must be represented with decimal-safe numeric values and an explicit currency. Never combine USD and UZS balances into one number. Opening balances should be represented as explicit opening-balance ledger entries, not silently inferred from the latest balance.
+
+## 5. Local outbox design
+Add a separate sync_outbox table in a future additive SQLite migration:
+- operation_id TEXT PRIMARY KEY — UUID generated once when the local change is committed.
+- entity_type TEXT NOT NULL
+- entity_local_id TEXT NOT NULL
+- operation_type TEXT NOT NULL
+- payload_json TEXT NOT NULL
+- created_at TEXT NOT NULL
+- attempt_count INTEGER NOT NULL DEFAULT 0
+- next_attempt_at INTEGER NOT NULL DEFAULT 0
+- state TEXT NOT NULL DEFAULT 'pending'
+- last_error TEXT
+- server_entity_id TEXT
+
+The business-row mutation and outbox insert must run inside the same SQLite transaction. Do not create outbox records for read-only operations. Do not mark an operation complete until the server confirms it or returns the original idempotent result.
+
+## 6. Android worker behavior
+- Use WorkManager unique work with network-connected constraints.
+- Retry transient network errors with exponential backoff.
+- Treat authentication expiry separately: pause the queue and request re-authentication; never loop retries with an invalid token.
+- Process bounded batches in creation order where dependencies require it (for example, create client before its transactions).
+- Never block the UI thread.
+- Surface sync state: pending count, last successful sync, and actionable failure reason.
+- Keep existing V24 subscription/admin polling isolated until its replacement is separately tested.
+
+## 7. Safe V24-to-V25 migration
+1. Create and verify a byte-for-byte backup of the local SQLite database.
+2. Produce a local-only preview with counts by table, currency, and record category; do not transmit data.
+3. Validate orphan transactions, duplicate people, unsupported currencies, and balance reconciliation.
+4. Let the store owner explicitly confirm the destination account/store.
+5. Import into a staging store using stable legacy IDs and idempotency keys.
+6. Compare record counts and per-currency balances before and after import.
+7. Keep the original local database unchanged until the owner verifies the staging import.
+8. Enable background sync only after the import and reconciliation are accepted.
+
+## 8. Release gates
+Android integration is not ready until:
+- Push/pull/device APIs and their automated tests exist.
+- Backend data models preserve the V24 fields needed by the app.
+- Tenant isolation and role permissions are tested for every sync path.
+- Duplicate delivery, interrupted batches, offline edits, token expiry, clock skew, and conflict cases are tested.
+- A migration rehearsal proves the original V24 database remains intact.
+- A debug APK is built and manually exercised on a test device before any production rollout.
