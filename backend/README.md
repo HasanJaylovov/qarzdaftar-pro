@@ -17,7 +17,7 @@ uvicorn app.main:app --reload
 
 ## Database migrations
 
-Set `DATABASE_URL` to a PostgreSQL connection string using the `postgresql+asyncpg://` scheme. Apply reviewed migrations explicitly:
+Set `DATABASE_URL` to a PostgreSQL connection string using the `postgresql+asyncpg://` scheme. Application requests use asyncpg; Alembic's online migration runner uses psycopg.
 
 ```bash
 alembic upgrade head
@@ -41,7 +41,7 @@ Debt/payment requests require an `Idempotency-Key` header.
 
 - Set a unique, randomly generated `JWT_SECRET` (32+ characters) in deployment environment variables.
 - Never commit real secrets or a populated `.env`.
-- Tenant context comes from the verified token and active membership; handlers scope all data by `TenantContext.store_id`.
+- Tenant context comes from the verified token and active membership; handlers scope data by `TenantContext.store_id`.
 - Only the owner can create or block employee memberships. Managers can view memberships but cannot grant elevated roles.
 - Fine-grained permission JSON is stored but not yet enforced by endpoint guards.
 - No production database, Render service, or deployment is configured by this scaffold.

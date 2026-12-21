@@ -1,4 +1,5 @@
 import json
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -25,7 +26,6 @@ async def create_member(payload: MemberCreate, ctx: TenantContext = Depends(requ
     if existing:
         raise HTTPException(status_code=409, detail="Phone number is already registered")
     user = User(phone=phone, full_name=payload.full_name.strip(), password_hash=hash_password(payload.password))
-    membership = None
     try:
         db.add(user)
         await db.flush()
@@ -33,7 +33,7 @@ async def create_member(payload: MemberCreate, ctx: TenantContext = Depends(requ
             store_id=ctx.store_id,
             user_id=user.id,
             role=Role(payload.role),
-            permissions=json.dumps(payload.permissions, separators=(",", ":")),
+            permissions=json.dumps(payload.permissions, separators=(",", ":"), sort_keys=True),
         )
         db.add(membership)
         await db.commit()
@@ -46,7 +46,7 @@ async def create_member(payload: MemberCreate, ctx: TenantContext = Depends(requ
 
 @router.patch("/{membership_id}/block", response_model=MemberRead)
 async def set_member_block(
-    membership_id: str,
+    membership_id: UUID,
     payload: MemberBlockUpdate,
     ctx: TenantContext = Depends(require_roles("owner")),
     db: AsyncSession = Depends(get_db),

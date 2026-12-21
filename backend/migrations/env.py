@@ -8,8 +8,12 @@ from app.models import Base
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
-config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 target_metadata = Base.metadata
+
+
+def sync_database_url() -> str:
+    # The application uses asyncpg; Alembic's online migration runner uses psycopg.
+    return settings.database_url.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
 
 
 def run_migrations_offline() -> None:
@@ -26,7 +30,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     configuration = config.get_section(config.config_ini_section) or {}
-    configuration["sqlalchemy.url"] = settings.database_url.replace("%", "%%")
+    configuration["sqlalchemy.url"] = sync_database_url().replace("%", "%%")
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",
