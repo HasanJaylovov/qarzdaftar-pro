@@ -364,6 +364,14 @@ async def push_changes(
                 error=str(exc),
             ))
             continue
+        except IntegrityError:
+            await db.rollback()
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="conflict",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="A matching domain record already exists; pull the latest data before retrying",
+            ))
+            continue
 
         new_version = current_version + 1
         if record is None:
