@@ -38,7 +38,7 @@ class StockAdjustment(BaseModel):
         return self
 
 @router.get("", response_model=list[ProductRead])
-async def list_products(ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+async def list_products(ctx: TenantContext = Depends(require_permission("view_products", default_roles=("manager",))), db: AsyncSession = Depends(get_db)): 
     result = await db.scalars(select(Product).where(Product.store_id == ctx.store_id, Product.is_active.is_(True)).order_by(Product.name).limit(500))
     return result.all()
 
