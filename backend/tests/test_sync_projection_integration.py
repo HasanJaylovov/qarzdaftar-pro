@@ -5,6 +5,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import (
@@ -249,3 +250,34 @@ async def test_client_with_financial_history_cannot_be_archived(db_session):
         )
     client = await session.scalar(select(Client).where(Client.legacy_id == "client-history"))
     assert client.is_active is True
+
+
+
+@pytest.mark.asyncio
+async def test_new_operation_id_cannot_duplicate_transaction_local_identity(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="client-duplicate",
+        payload={"name": "Duplicate Guard"},
+    )
+    await _project(
+        session, store, user, entity_type="transaction", local_id="same-tx-id",
+        payload={
+            "client_local_id": "client-duplicate", "kind": "payment",
+            "amount": "250", "currency": "UZS",
+        },
+    )
+    await session.commit()
+
+    with pytest.raises(IntegrityError):
+        await _project(
+            session, store, user, entity_type="transaction", local_id="same-tx-id",
+            payload={
+                "client_local_id": "client-duplicate", "kind": "payment",
+                "amount": "250", "currency": "UZS",
+            },
+        )
+    await session.rollback()
+    assert await session.scalar(
+        select(func.count()).select_from(FinancialTransaction)
+    ) == 1
