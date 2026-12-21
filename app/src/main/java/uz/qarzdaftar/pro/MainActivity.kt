@@ -111,7 +111,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 5) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 6) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -203,6 +203,44 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 phone TEXT,
                 role TEXT,
                 salary_type TEXT
+            )
+        """.trimIndent())
+
+        // V25 sync metadata is additive: existing V24 business tables and IDs remain untouched.
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_outbox (
+                operation_id TEXT PRIMARY KEY,
+                entity_type TEXT NOT NULL,
+                entity_local_id TEXT NOT NULL,
+                operation_type TEXT NOT NULL,
+                expected_version INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL DEFAULT 'pending',
+                last_error TEXT,
+                server_entity_id TEXT
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_state_created ON sync_outbox(state, created_at)")
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_entity_map (
+                entity_type TEXT NOT NULL,
+                entity_local_id TEXT NOT NULL,
+                server_entity_id TEXT,
+                server_version INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (entity_type, entity_local_id)
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             )
         """.trimIndent())
     }
