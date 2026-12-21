@@ -63,7 +63,7 @@ async def create_debt(payload: TransactionCreate, idempotency_key: str = Header(
     return await _create_entry(payload, idempotency_key, ctx, db)
 
 @router.post("/payment", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
-async def create_payment(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_roles("owner", "manager", "cashier")), db: AsyncSession = Depends(get_db)):
+async def create_payment(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_permission("accept_payment", default_roles=("manager", "cashier"))), db: AsyncSession = Depends(get_db)):
     if payload.kind != "payment":
         raise HTTPException(status_code=422, detail="kind must be payment")
     return await _create_entry(payload, idempotency_key, ctx, db)
