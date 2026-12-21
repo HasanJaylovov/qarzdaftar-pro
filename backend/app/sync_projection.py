@@ -87,7 +87,8 @@ async def project_sync_operation(
             note=payload.get("note"),
         )
         db.add(transaction)
-        domain_id = str(transaction.id or operation_id)
+        await db.flush()
+        domain_id = str(transaction.id)
 
     else:
         model = model_by_type.get(entity_type)
@@ -184,6 +185,7 @@ async def project_sync_operation(
             row.role = payload["role"]
             row.salary_type = payload.get("salary_type")
             row.is_active = True
+            await db.flush()
             domain_id = str(row.id)
 
     db.add(AuditLog(
