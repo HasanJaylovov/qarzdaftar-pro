@@ -41,3 +41,15 @@ def test_sync_operation_hash_is_deterministic():
         payload={"name": "Ali", "phone": "+998901234567"},
     )
     assert _request_hash(operation) == _request_hash(operation)
+
+
+def test_sync_operation_rejects_oversized_payload():
+    with pytest.raises(ValidationError):
+        SyncOperationInput(
+            operation_id="e5a49f80-02f3-4e56-9e4a-0b0a8ec6a0c1",
+            entity_type="client",
+            local_id="17",
+            action="upsert",
+            expected_version=0,
+            payload={"notes": "x" * 66000},
+        )
