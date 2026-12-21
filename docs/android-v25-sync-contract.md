@@ -104,3 +104,16 @@ Android integration is not ready until:
 - Duplicate delivery, interrupted batches, offline edits, token expiry, clock skew, and conflict cases are tested.
 - A migration rehearsal proves the original V24 database remains intact.
 - A debug APK is built and manually exercised on a test device before any production rollout.
+
+## 9. First backend sync transport implementation
+
+The feature branch now contains an initial tenant-scoped sync transport layer:
+
+- POST /api/v1/sync/devices registers an installation UUID for the authenticated user and store.
+- POST /api/v1/sync/push accepts up to 100 operations, with stable operation UUIDs, entity allowlisting, expected-version checks, and per-operation results.
+- GET /api/v1/sync/pull uses an opaque Base64URL cursor, bounded pages, and tombstones.
+- Device revocation is enforced by refusing further pushes from revoked devices.
+- Operation receipts are stored with a canonical request hash. Reusing an operation UUID with a changed payload returns a conflict.
+- Writes are serialized per store so the monotonically increasing pull sequence cannot skip an earlier uncommitted change.
+
+**Important limitation:** this first transport layer stores versioned sync documents in dedicated sync tables. It does not yet project those documents into the relational clients, transactions, products, cash, or employee tables used by the existing web dashboard and REST endpoints. It is therefore an API foundation, not a completed production ledger synchronization release. Android must not enable automatic migration or background ledger sync until the domain projection, field mapping, currency validation, and end-to-end tests are completed.
