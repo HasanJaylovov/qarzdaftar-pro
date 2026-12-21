@@ -120,6 +120,16 @@ def _request_hash(operation: SyncOperationInput) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _visible_to_role(role: str, change: SyncChange) -> bool:
+    if role == "employee":
+        return False
+    if role == "cashier":
+        if change.entity_type == "cash_entry":
+            return True
+        return change.entity_type == "transaction" and change.payload.get("kind") == "payment"
+    return True
+
+
 @router.post("/devices", response_model=DeviceRead)
 async def register_device(
     payload: DeviceRegister,
@@ -379,17 +389,14 @@ async def pull_changes(
 
     sequence = _decode_cursor(cursor)
     query = select(SyncChange).where(SyncChange.store_id == ctx.store_id, SyncChange.id > sequence)
-    if ctx.role == "cashier":
-        query = query.where(SyncChange.entity_type.in_(["transaction", "cash_entry"]))
-    elif ctx.role == "employee":
-        query = query.where(SyncChange.entity_type == "__no_sync_access__")
     rows = await db.scalars(
         query.order_by(SyncChange.id.asc()).limit(limit + 1)
     )
-    items = list(rows.all())
-    has_more = len(items) > limit
-    page = items[:limit]
-    next_sequence = page[-1].id if page else sequence
+    scanned = list(rows.all())
+    has_more = len(scanned) > limit
+    scanned_page = scanned[:limit]
+    page = [item for item in scanned_page if _visible_to_role(ctx.role, item)]
+    next_sequence = scanned_page[-1].id if scanned_page else sequence
     return PullResponse(
         changes=[
             ChangeRead(
