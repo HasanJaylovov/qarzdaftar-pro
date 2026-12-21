@@ -251,6 +251,18 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     fun nowStr(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
 
+    private inline fun <T> inDatabaseTransaction(db: SQLiteDatabase, block: () -> T): T {
+        db.beginTransaction()
+        try {
+            val result = block()
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+
     private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
         if (localId.isBlank()) return
 
@@ -381,6 +393,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val c = db.rawQuery("SELECT id, due_date FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(cleanName, supFlag.toString()))
         if (c.moveToFirst()) {
@@ -399,22 +412,28 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (saved.moveToFirst()) enqueueClientSync(db, saved.getLong(0))
         saved.close()
         if (triggerAutoBackup) onDataChangedCallback?.invoke()
-    }
+    
+        }
+}
 
     fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean) {
         val supFlag = if (isSupplier) 1 else 0
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         db.execSQL(
             "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(txId, kind, personName, personPhone, Math.abs(amount), currency, date.ifEmpty { nowStr() }, dueDate, note, status.ifEmpty { "Faol" }, supFlag)
         )
         enqueueTransactionSync(db, txId)
-    }
+    
+        }
+}
 
     fun addOrUpdatePersonTx(name: String, phone: String, amount: Long, currency: String, kind: String, note: String, dueDate: String, isSupplier: Boolean, folder: String = "Barchasi") {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val c = db.rawQuery("SELECT id, bal_usd, bal_uzs, due_date FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(cleanName, supFlag.toString()))
         val delta = if (kind == "Chiqim") -amount else amount
@@ -460,12 +479,16 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     .put("note", note).put("creator_label", "Avto"))
             }
         }
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     // Qarz yozuvini o'chirish/yopish: tarixdan o'chib ketmaydi, "O'chirilgan (sana va vaqt)" bo'lib saqlanib qoladi!
     fun updatePersonProfile(oldName: String, newName: String, newPhone: String, isSupplier: Boolean) {
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val cleanNewName = newName.trim().ifEmpty { oldName }
         val cleanNewPhone = newPhone.trim()
@@ -480,13 +503,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val updated = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanNewName, supFlag.toString()))
         if (updated.moveToFirst()) enqueueClientSync(db, updated.getLong(0))
         updated.close()
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun insertOrUpdatePerson(name: String, phone: String, balUzs: Long, balUsd: Double, isSupplier: Boolean, dueDate: String) {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val c = db.rawQuery(
             "SELECT id FROM clients WHERE LOWER(name) = LOWER(?) AND is_supplier = ? LIMIT 1",
@@ -511,7 +538,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             db.insert("clients", null, cv)
         }
         if (clientId > 0) enqueueClientSync(db, clientId)
-    }
+    
+        }
+}
 
     fun insertTransactionDirect(
         txId: String,
@@ -529,6 +558,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val cleanName = personName.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val finalTxId = txId.ifEmpty { "D-" + (100000 + Random().nextInt(900000)) }
 
@@ -552,11 +582,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
         db.insert("transactions", null, cv)
         enqueueTransactionSync(db, finalTxId)
-    }
+    
+        }
+}
 
     fun insertKassaDirect(type: String, category: String, amount: Long, currency: String, payType: String, date: String, note: String, creator: String) {
         if (amount <= 0L) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val cv = ContentValues().apply {
             put("type", type.ifEmpty { "Kirim" })
             put("category", category)
@@ -573,7 +606,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("category", category.ifBlank { "Umumiy" }).put("amount", amount)
             .put("currency", currency.ifEmpty { "UZS" }).put("payment_type", payType.ifEmpty { "Naqd" })
             .put("date", date).put("note", note).put("creator_label", creator.ifEmpty { "Avto" }))
-    }
+    
+        }
+}
 
     fun deletePersonFromRegistryCompletely(personName: String, isSupplier: Boolean) {
         val db = writableDatabase
@@ -790,6 +825,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     fun addProduct(name: String, barcode: String, qty: Int, unit: String, cost: Long, sale: Long, currency: String, supplier: String) {
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         db.execSQL(
             "INSERT INTO products (name, barcode, qty, unit, cost_price, sale_price, currency, supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(name.trim(), barcode.trim(), qty, unit, cost, sale, currency, supplier)
@@ -799,8 +835,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("name", name.trim()).put("barcode", barcode.trim()).put("quantity", qty)
             .put("unit", unit).put("cost_price", cost).put("sale_price", sale)
             .put("currency", currency).put("supplier", supplier))
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun getProducts(query: String = ""): List<ProductRec> {
         val list = mutableListOf<ProductRec>()
@@ -819,6 +858,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     fun addKassa(type: String, category: String, amount: Long, currency: String, payType: String, note: String, creator: String) {
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val date = nowStr()
         db.execSQL(
             "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -830,8 +870,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("category", category.ifBlank { "Umumiy" }).put("amount", amount)
             .put("currency", currency.ifBlank { "UZS" }).put("payment_type", payType.ifBlank { "Naqd" })
             .put("date", date).put("note", note).put("creator_label", creator))
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun getKassaList(): List<KassaRec> {
         val list = mutableListOf<KassaRec>()
@@ -845,13 +888,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     fun addEmployee(name: String, phone: String, salaryType: String) {
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         db.execSQL("INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, 'Sotuvchi', ?)", arrayOf<Any>(name.trim(), phone.trim(), salaryType))
         val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
         enqueueSyncOperation(db, "employee", id.toString(), JSONObject()
             .put("legacy_id", id.toString()).put("name", name.trim()).put("phone", phone.trim())
             .put("role", "Sotuvchi").put("salary_type", salaryType))
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun getEmployees(): List<Pair<String, String>> {
         val list = mutableListOf<Pair<String, String>>()
