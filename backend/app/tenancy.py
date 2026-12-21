@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import json
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
@@ -55,5 +56,27 @@ def require_roles(*roles: str):
     async def guard(ctx: TenantContext = Depends(require_tenant)) -> TenantContext:
         if ctx.role not in roles:
             raise HTTPException(status_code=403, detail="Insufficient role")
+        return ctx
+    return guard
+
+
+
+def has_permission(ctx: TenantContext, permission: str, *, default_roles: tuple[str, ...] = ()) -> bool:
+    """Owner always has access; explicit membership overrides otherwise apply."""
+    if ctx.role == "owner":
+        return True
+    try:
+        overrides = json.loads(ctx.permissions or "{}")
+    except (TypeError, ValueError):
+        overrides = {}
+    if isinstance(overrides, dict) and permission in overrides:
+        return overrides[permission] is True
+    return ctx.role in default_roles
+
+
+def require_permission(permission: str, *, default_roles: tuple[str, ...] = ()):
+    async def guard(ctx: TenantContext = Depends(require_tenant)) -> TenantContext:
+        if not has_permission(ctx, permission, default_roles=default_roles):
+            raise HTTPException(status_code=403, detail=f"Missing permission: {permission}")
         return ctx
     return guard
