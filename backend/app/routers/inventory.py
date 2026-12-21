@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import AuditLog, Product
-from app.tenancy import TenantContext, require_roles, require_tenant
+from app.tenancy import TenantContext, require_permission, require_tenant
 
 router = APIRouter(prefix="/products", tags=["inventory"])
 
@@ -43,7 +43,7 @@ async def list_products(ctx: TenantContext = Depends(require_tenant), db: AsyncS
     return result.all()
 
 @router.post("", response_model=ProductRead, status_code=201)
-async def create_product(payload: ProductCreate, ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+async def create_product(payload: ProductCreate, ctx: TenantContext = Depends(require_permission("manage_products", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
     product = Product(store_id=ctx.store_id, name=payload.name.strip(), sku=payload.sku, unit=payload.unit, quantity=payload.quantity, sale_price=payload.sale_price)
     db.add(product)
     await db.commit()
@@ -51,7 +51,7 @@ async def create_product(payload: ProductCreate, ctx: TenantContext = Depends(re
     return product
 
 @router.post("/{product_id}/adjust", response_model=ProductRead)
-async def adjust_stock(product_id: UUID, payload: StockAdjustment, ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+async def adjust_stock(product_id: UUID, payload: StockAdjustment, ctx: TenantContext = Depends(require_permission("manage_products", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
     product = await db.scalar(select(Product).where(Product.id == product_id, Product.store_id == ctx.store_id, Product.is_active.is_(True)).with_for_update())
     if product is None:
         raise HTTPException(status_code=404, detail="Product not found")
