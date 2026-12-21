@@ -22,7 +22,7 @@ class ClientRead(BaseModel):
     note: str | None
 
 @router.get("", response_model=list[ClientRead])
-async def list_clients(ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+async def list_clients(ctx: TenantContext = Depends(require_permission("view_customers", default_roles=("manager",))), db: AsyncSession = Depends(get_db)): 
     result = await db.scalars(select(Client).where(Client.store_id == ctx.store_id).order_by(Client.name).limit(500))
     return result.all()
 
@@ -35,7 +35,7 @@ async def create_client(payload: ClientCreate, ctx: TenantContext = Depends(requ
     return client
 
 @router.get("/{client_id}", response_model=ClientRead)
-async def get_client(client_id: UUID, ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+async def get_client(client_id: UUID, ctx: TenantContext = Depends(require_permission("view_customers", default_roles=("manager",))), db: AsyncSession = Depends(get_db)): 
     client = await db.scalar(select(Client).where(Client.id == client_id, Client.store_id == ctx.store_id))
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
