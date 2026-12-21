@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import Store, SyncChange, SyncDevice, SyncOperation, SyncRecord
-from app.tenancy import TenantContext, require_tenant
+from app.tenancy import TenantContext, require_roles, require_tenant
 
 router = APIRouter(prefix="/sync", tags=["offline sync"])
 _ALLOWED_ENTITIES = {"client", "transaction", "product", "cash_entry", "employee"}
@@ -31,6 +31,15 @@ class DeviceRead(BaseModel):
     app_version: str
     device_name: str | None
     registered: bool
+
+
+class DeviceAdminRead(BaseModel):
+    device_id: UUID
+    user_id: UUID
+    app_version: str
+    device_name: str | None
+    is_revoked: bool
+    last_seen_at: datetime
 
 
 class SyncOperationInput(BaseModel):
@@ -142,6 +151,48 @@ async def register_device(
         device_name=device.device_name,
         registered=True,
     )
+
+
+@router.get("/devices", response_model=list[DeviceAdminRead])
+async def list_devices(
+    ctx: TenantContext = Depends(require_roles("owner")),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = await db.scalars(
+        select(SyncDevice)
+        .where(SyncDevice.store_id == ctx.store_id)
+        .order_by(SyncDevice.created_at.desc())
+    )
+    return [
+        DeviceAdminRead(
+            device_id=row.device_id,
+            user_id=row.user_id,
+            app_version=row.app_version,
+            device_name=row.device_name,
+            is_revoked=row.is_revoked,
+            last_seen_at=row.last_seen_at,
+        )
+        for row in rows.all()
+    ]
+
+
+@router.post("/devices/{device_id}/revoke", status_code=204)
+async def revoke_device(
+    device_id: UUID,
+    ctx: TenantContext = Depends(require_roles("owner")),
+    db: AsyncSession = Depends(get_db),
+):
+    device = await db.scalar(
+        select(SyncDevice).where(
+            SyncDevice.store_id == ctx.store_id,
+            SyncDevice.device_id == device_id,
+        )
+    )
+    if device is None:
+        raise HTTPException(status_code=404, detail="Device not found")
+    device.is_revoked = True
+    await db.commit()
+    return None
 
 
 @router.post("/push", response_model=PushResponse)
