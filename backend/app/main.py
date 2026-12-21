@@ -7,6 +7,7 @@ from app.routers.clients import router as clients_router
 from app.routers.inventory import router as inventory_router
 from app.routers.members import router as members_router
 from app.routers.reports import router as reports_router
+from app.routers.sync import router as sync_router
 from app.routers.transactions import router as transactions_router
 
 app = FastAPI(title=settings.app_name, version="0.5.0")
@@ -18,6 +19,7 @@ app.include_router(transactions_router, prefix=settings.api_v1_prefix)
 app.include_router(inventory_router, prefix=settings.api_v1_prefix)
 app.include_router(cash_router, prefix=settings.api_v1_prefix)
 app.include_router(reports_router, prefix=settings.api_v1_prefix)
+app.include_router(sync_router, prefix=settings.api_v1_prefix)
 
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
