@@ -253,12 +253,35 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
         if (localId.isBlank()) return
+
+        // Mutable records are coalesced while still pending; financial entries remain append-only.
+        if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
+            val pending = db.rawQuery(
+                "SELECT operation_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? AND operation_type = 'upsert' AND state = 'pending' ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC LIMIT 1",
+                arrayOf(entityType, localId)
+            )
+            val pendingId = if (pending.moveToFirst()) pending.getString(0) else null
+            pending.close()
+            if (pendingId != null) {
+                db.execSQL("UPDATE sync_outbox SET payload_json = ?, created_at = ? WHERE operation_id = ?",
+                    arrayOf(payload.toString(), System.currentTimeMillis().toString(), pendingId))
+                return
+            }
+        }
+
+        val versionCursor = db.rawQuery(
+            "SELECT server_version FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ?",
+            arrayOf(entityType, localId)
+        )
+        val expectedVersion = if (versionCursor.moveToFirst()) versionCursor.getInt(0) else 0
+        versionCursor.close()
+
         val values = ContentValues().apply {
             put("operation_id", UUID.randomUUID().toString())
             put("entity_type", entityType)
             put("entity_local_id", localId)
             put("operation_type", action)
-            put("expected_version", 0)
+            put("expected_version", expectedVersion)
             put("payload_json", payload.toString())
             put("created_at", System.currentTimeMillis().toString())
             put("state", "pending")
