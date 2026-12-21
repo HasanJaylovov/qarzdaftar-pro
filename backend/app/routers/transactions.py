@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import AuditLog, Client, FinancialTransaction
-from app.tenancy import TenantContext, require_roles, require_tenant
+from app.tenancy import TenantContext, require_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
@@ -57,7 +57,7 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
     return entry
 
 @router.post("/debt", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
-async def create_debt(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+async def create_debt(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_permission("create_debt", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
     if payload.kind != "debt":
         raise HTTPException(status_code=422, detail="kind must be debt")
     return await _create_entry(payload, idempotency_key, ctx, db)
