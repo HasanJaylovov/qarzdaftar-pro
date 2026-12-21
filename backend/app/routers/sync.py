@@ -1,0 +1,300 @@
+import base64
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_db
+from app.models import SyncChange, SyncDevice, SyncOperation, SyncRecord
+from app.tenancy import TenantContext, require_tenant
+
+router = APIRouter(prefix="/sync", tags=["offline sync"])
+_ALLOWED_ENTITIES = {"client", "transaction", "product", "cash_entry", "employee"}
+_MAX_BATCH = 100
+
+
+class DeviceRegister(BaseModel):
+    device_id: UUID
+    app_version: str = Field(min_length=1, max_length=40)
+    device_name: str | None = Field(default=None, max_length=120)
+
+
+class DeviceRead(BaseModel):
+    device_id: UUID
+    app_version: str
+    device_name: str | None
+    registered: bool
+
+
+class SyncOperationInput(BaseModel):
+    operation_id: UUID
+    entity_type: str = Field(pattern="^(client|transaction|product|cash_entry|employee)$")
+    local_id: str = Field(min_length=1, max_length=80)
+    action: Literal["upsert", "delete"]
+    expected_version: int = Field(ge=0)
+    payload: dict = Field(default_factory=dict)
+
+
+class PushRequest(BaseModel):
+    device_id: UUID
+    operations: list[SyncOperationInput] = Field(min_length=1, max_length=_MAX_BATCH)
+
+
+class OperationResult(BaseModel):
+    operation_id: UUID
+    status: Literal["accepted", "already_applied", "conflict", "rejected"]
+    entity_type: str
+    local_id: str
+    version: int | None = None
+    error: str | None = None
+
+
+class PushResponse(BaseModel):
+    results: list[OperationResult]
+
+
+class ChangeRead(BaseModel):
+    sequence: int
+    entity_type: str
+    local_id: str
+    version: int
+    payload: dict
+    is_deleted: bool
+
+
+class PullResponse(BaseModel):
+    changes: list[ChangeRead]
+    next_cursor: str
+    has_more: bool
+
+
+def _encode_cursor(sequence: int) -> str:
+    raw = str(sequence).encode("ascii")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> int:
+    if not cursor:
+        return 0
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        value = int(base64.urlsafe_b64decode(padded.encode("ascii")).decode("ascii"))
+        if value < 0:
+            raise ValueError
+        return value
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid sync cursor")
+
+
+def _request_hash(operation: SyncOperationInput) -> str:
+    body = operation.model_dump(mode="json")
+    encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+@router.post("/devices", response_model=DeviceRead)
+async def register_device(
+    payload: DeviceRegister,
+    ctx: TenantContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    device = await db.scalar(
+        select(SyncDevice).where(
+            SyncDevice.store_id == ctx.store_id,
+            SyncDevice.device_id == payload.device_id,
+        )
+    )
+    if device is not None:
+        if device.is_revoked:
+            raise HTTPException(status_code=409, detail="This device has been revoked")
+        if device.user_id != ctx.user_id:
+            raise HTTPException(status_code=409, detail="Device is registered to another user")
+        device.app_version = payload.app_version
+        device.device_name = payload.device_name
+        device.last_seen_at = datetime.now(timezone.utc)
+    else:
+        device = SyncDevice(
+            store_id=ctx.store_id,
+            device_id=payload.device_id,
+            user_id=ctx.user_id,
+            app_version=payload.app_version,
+            device_name=payload.device_name,
+        )
+        db.add(device)
+    await db.commit()
+    return DeviceRead(
+        device_id=device.device_id,
+        app_version=device.app_version,
+        device_name=device.device_name,
+        registered=True,
+    )
+
+
+@router.post("/push", response_model=PushResponse)
+async def push_changes(
+    payload: PushRequest,
+    ctx: TenantContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    device = await db.scalar(
+        select(SyncDevice).where(
+            SyncDevice.store_id == ctx.store_id,
+            SyncDevice.device_id == payload.device_id,
+            SyncDevice.user_id == ctx.user_id,
+            SyncDevice.is_revoked.is_(False),
+        )
+    )
+    if device is None:
+        raise HTTPException(status_code=403, detail="Register this device before syncing")
+
+    results: list[OperationResult] = []
+    for operation in payload.operations:
+        if operation.entity_type not in _ALLOWED_ENTITIES:
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Unsupported entity type",
+            ))
+            continue
+        if operation.action == "delete" and operation.payload:
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Delete operations must have an empty payload",
+            ))
+            continue
+
+        digest = _request_hash(operation)
+        prior = await db.scalar(
+            select(SyncOperation).where(
+                SyncOperation.store_id == ctx.store_id,
+                SyncOperation.operation_id == operation.operation_id,
+            )
+        )
+        if prior is not None:
+            if prior.request_hash != digest:
+                results.append(OperationResult(
+                    operation_id=operation.operation_id, status="conflict",
+                    entity_type=operation.entity_type, local_id=operation.local_id,
+                    error="operation_id was already used with a different payload",
+                ))
+            else:
+                results.append(OperationResult(**prior.result, status="already_applied"))
+            continue
+
+        record = await db.scalar(
+            select(SyncRecord).where(
+                SyncRecord.store_id == ctx.store_id,
+                SyncRecord.entity_type == operation.entity_type,
+                SyncRecord.local_id == operation.local_id,
+            ).with_for_update()
+        )
+        current_version = record.version if record is not None else 0
+        if current_version != operation.expected_version:
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="conflict",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                version=current_version,
+                error="Version mismatch; pull the latest record before retrying",
+            ))
+            continue
+
+        new_version = current_version + 1
+        if record is None:
+            record = SyncRecord(
+                store_id=ctx.store_id,
+                entity_type=operation.entity_type,
+                local_id=operation.local_id,
+                payload=operation.payload if operation.action == "upsert" else {},
+                version=new_version,
+                is_deleted=operation.action == "delete",
+            )
+            db.add(record)
+        else:
+            record.payload = operation.payload if operation.action == "upsert" else {}
+            record.version = new_version
+            record.is_deleted = operation.action == "delete"
+            record.updated_at = datetime.now(timezone.utc)
+
+        change = SyncChange(
+            store_id=ctx.store_id,
+            entity_type=operation.entity_type,
+            local_id=operation.local_id,
+            version=new_version,
+            payload=record.payload,
+            is_deleted=record.is_deleted,
+        )
+        result_body = {
+            "operation_id": str(operation.operation_id),
+            "entity_type": operation.entity_type,
+            "local_id": operation.local_id,
+            "version": new_version,
+            "error": None,
+        }
+        db.add(change)
+        db.add(SyncOperation(
+            store_id=ctx.store_id,
+            operation_id=operation.operation_id,
+            request_hash=digest,
+            result=result_body,
+        ))
+        try:
+            await db.commit()
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="accepted",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                version=new_version,
+            ))
+        except IntegrityError:
+            await db.rollback()
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="conflict",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Concurrent update detected; pull and retry with a new operation_id",
+            ))
+
+    device.last_seen_at = datetime.now(timezone.utc)
+    await db.commit()
+    return PushResponse(results=results)
+
+
+@router.get("/pull", response_model=PullResponse)
+async def pull_changes(
+    cursor: str = Query(default=""),
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: TenantContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    sequence = _decode_cursor(cursor)
+    rows = await db.scalars(
+        select(SyncChange)
+        .where(SyncChange.store_id == ctx.store_id, SyncChange.id > sequence)
+        .order_by(SyncChange.id.asc())
+        .limit(limit + 1)
+    )
+    items = list(rows.all())
+    has_more = len(items) > limit
+    page = items[:limit]
+    next_sequence = page[-1].id if page else sequence
+    return PullResponse(
+        changes=[
+            ChangeRead(
+                sequence=item.id,
+                entity_type=item.entity_type,
+                local_id=item.local_id,
+                version=item.version,
+                payload=item.payload,
+                is_deleted=item.is_deleted,
+            )
+            for item in page
+        ],
+        next_cursor=_encode_cursor(next_sequence),
+        has_more=has_more,
+    )
