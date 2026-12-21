@@ -5,7 +5,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import Client, FinancialTransaction
-from app.tenancy import TenantContext, require_roles
+from app.tenancy import TenantContext, require_permission
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
