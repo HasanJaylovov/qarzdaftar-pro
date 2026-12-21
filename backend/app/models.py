@@ -100,9 +100,10 @@ class FinancialTransaction(Base):
 
 class Product(Base):
     __tablename__ = "products"
-    __table_args__ = (Index("ix_products_store_name", "store_id", "name"),)
+    __table_args__ = (Index("ix_products_store_name", "store_id", "name"), UniqueConstraint("store_id", "local_id", name="uq_product_store_local_id"))
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    local_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     sku: Mapped[str | None] = mapped_column(String(80), nullable=True)
     barcode: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -117,9 +118,10 @@ class Product(Base):
 
 class CashEntry(Base):
     __tablename__ = "cash_entries"
-    __table_args__ = (Index("ix_cash_store_created", "store_id", "created_at"),)
+    __table_args__ = (Index("ix_cash_store_created", "store_id", "created_at"), UniqueConstraint("store_id", "local_id", name="uq_cash_entry_store_local_id"))
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    local_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="UZS")
     payment_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
