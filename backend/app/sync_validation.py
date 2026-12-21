@@ -25,22 +25,32 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
             _decimal(amount, "opening balance", allow_zero=True)
     elif entity_type == "transaction":
         _required_text(payload, "client_local_id")
-        _required_text(payload, "kind")
+        if payload.get("kind") not in {"debt", "payment"}:
+            raise ValueError("transaction kind must be debt or payment")
         _currency(payload)
         _decimal(payload.get("amount"), "transaction amount", allow_zero=False)
+        _optional_text(payload, "note", max_length=2000)
+        _optional_text(payload, "due_date", max_length=40)
     elif entity_type == "product":
         _required_text(payload, "name")
         _currency(payload)
         _decimal(payload.get("quantity", 0), "product quantity", allow_zero=True)
         _decimal(payload.get("sale_price", 0), "product sale_price", allow_zero=True)
         _decimal(payload.get("cost_price", 0), "product cost_price", allow_zero=True)
+        _optional_text(payload, "barcode", max_length=100)
+        _optional_text(payload, "supplier", max_length=160)
     elif entity_type == "cash_entry":
         _currency(payload)
         _decimal(payload.get("amount"), "cash amount", allow_zero=False)
-        _required_text(payload, "direction")  # localized values such as kirim/chiqim are valid
+        if payload.get("direction") not in {"in", "out"}:
+            raise ValueError("cash direction must be in or out")
+        _optional_text(payload, "note", max_length=2000)
+        _optional_text(payload, "payment_type", max_length=80)
     elif entity_type == "employee":
         _required_text(payload, "name")
         _required_text(payload, "role")
+        _optional_text(payload, "phone", max_length=24)
+        _optional_text(payload, "salary_type", max_length=80)
     else:
         raise ValueError("Unsupported entity type")
 
@@ -49,6 +59,12 @@ def _required_text(payload: dict[str, Any], key: str) -> None:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{key} is required")
+
+
+def _optional_text(payload: dict[str, Any], key: str, *, max_length: int) -> None:
+    value = payload.get(key)
+    if value is not None and (not isinstance(value, str) or len(value) > max_length):
+        raise ValueError(f"{key} must be text with at most {max_length} characters")
 
 
 def _currency(payload: dict[str, Any]) -> None:
@@ -62,7 +78,9 @@ def _decimal(value: Any, field: str, *, allow_zero: bool) -> Decimal:
         number = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"{field} must be a valid decimal number")
-    if not number.is_finite() or number < 0 or (not allow_zero and number == 0):
+    if not number.is_finite() or abs(number) > Decimal("9999999999999999.99") or number < 0 or (not allow_zero and number == 0):
         comparator = "non-negative" if allow_zero else "greater than zero"
         raise ValueError(f"{field} must be {comparator}")
+    if number.as_tuple().exponent < -3:
+        raise ValueError(f"{field} has too many decimal places")
     return number
