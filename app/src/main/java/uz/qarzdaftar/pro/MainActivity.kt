@@ -430,6 +430,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
                     arrayOf<Any>(catName, Math.abs(amount), currency, exactTime, note)
                 )
+                val cashId = android.database.DatabaseUtils.longForQuery(writableDatabase, "SELECT last_insert_rowid()", null)
+                enqueueSyncOperation(writableDatabase, "cash_entry", cashId.toString(), JSONObject()
+                    .put("direction", "in").put("category", catName).put("amount", Math.abs(amount))
+                    .put("currency", currency).put("payment_type", "Naqd").put("date", exactTime)
+                    .put("note", note).put("creator_label", "Avto"))
             }
         }
         onDataChangedCallback?.invoke()
@@ -805,7 +810,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     fun addEmployee(name: String, phone: String, salaryType: String) {
-        writableDatabase.execSQL("INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, 'Sotuvchi', ?)", arrayOf<Any>(name.trim(), phone.trim(), salaryType))
+        val db = writableDatabase
+        db.execSQL("INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, 'Sotuvchi', ?)", arrayOf<Any>(name.trim(), phone.trim(), salaryType))
+        val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+        enqueueSyncOperation(db, "employee", id.toString(), JSONObject()
+            .put("legacy_id", id.toString()).put("name", name.trim()).put("phone", phone.trim())
+            .put("role", "Sotuvchi").put("salary_type", salaryType))
         onDataChangedCallback?.invoke()
     }
 
