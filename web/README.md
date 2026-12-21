@@ -15,9 +15,9 @@ The API defaults to `http://localhost:8000/api/v1`. Set `VITE_API_BASE_URL` to t
 
 ## Build check
 
-\`\`\`bash
+```bash
 npm run build
-\`\`\`
+```
 
 ## Current scope
 
