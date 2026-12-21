@@ -1,0 +1,70 @@
+from decimal import Decimal
+from uuid import UUID
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.db import get_db
+from app.models import AuditLog, Client, FinancialTransaction
+from app.tenancy import TenantContext, require_roles, require_tenant
+
+router = APIRouter(prefix="/transactions", tags=["transactions"])
+
+class TransactionCreate(BaseModel):
+    client_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    kind: str = Field(pattern="^(debt|payment)$")
+    note: str | None = None
+
+class TransactionRead(BaseModel):
+    id: UUID
+    client_id: UUID
+    amount: Decimal
+    kind: str
+    note: str | None
+
+async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: TenantContext, db: AsyncSession):
+    if not idempotency_key or len(idempotency_key) > 100:
+        raise HTTPException(status_code=400, detail="A valid Idempotency-Key header is required")
+    existing = await db.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id, FinancialTransaction.idempotency_key == idempotency_key))
+    if existing:
+        if existing.client_id != payload.client_id or existing.amount != payload.amount or existing.kind != payload.kind:
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
+        return existing
+    client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id))
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    entry = FinancialTransaction(store_id=ctx.store_id, client_id=client.id, amount=payload.amount, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
+    db.add(entry)
+    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry.id), details='{"source":"api"}'))
+    try:
+        await db.commit()
+        await db.refresh(entry)
+    except IntegrityError:
+        await db.rollback()
+        existing = await db.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id, FinancialTransaction.idempotency_key == idempotency_key))
+        if existing is not None:
+            return existing
+        raise HTTPException(status_code=409, detail="Transaction could not be recorded")
+    return entry
+
+@router.post("/debt", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
+async def create_debt(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+    if payload.kind != "debt":
+        raise HTTPException(status_code=422, detail="kind must be debt")
+    return await _create_entry(payload, idempotency_key, ctx, db)
+
+@router.post("/payment", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
+async def create_payment(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_roles("owner", "manager", "cashier")), db: AsyncSession = Depends(get_db)):
+    if payload.kind != "payment":
+        raise HTTPException(status_code=422, detail="kind must be payment")
+    return await _create_entry(payload, idempotency_key, ctx, db)
+
+@router.get("", response_model=list[TransactionRead])
+async def list_transactions(client_id: UUID | None = None, ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+    query = select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id)
+    if client_id is not None:
+        query = query.where(FinancialTransaction.client_id == client_id)
+    result = await db.scalars(query.order_by(FinancialTransaction.created_at.desc()).limit(500))
+    return result.all()
