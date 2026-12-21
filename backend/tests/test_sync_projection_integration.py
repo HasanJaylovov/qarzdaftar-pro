@@ -1,0 +1,221 @@
+import os
+from decimal import Decimal
+from uuid import uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.models import (
+    AuditLog,
+    Base,
+    CashEntry,
+    Client,
+    ClientOpeningBalance,
+    Employee,
+    FinancialTransaction,
+    Product,
+    Store,
+    SyncChange,
+    SyncOperation,
+    SyncRecord,
+    User,
+)
+from app.sync_projection import project_sync_operation
+
+
+DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+
+@pytest_asyncio.fixture
+async def db_session():
+    if not DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL is required for PostgreSQL integration tests")
+    engine = create_async_engine(DATABASE_URL)
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.drop_all)
+        await connection.run_sync(Base.metadata.create_all)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with factory() as session:
+        store = Store(name="Integration Store", currency="UZS")
+        user = User(
+            phone=f"+998{uuid4().int % 10**9:09d}",
+            full_name="Sync Integration",
+            password_hash="test-hash",
+        )
+        session.add_all([store, user])
+        await session.flush()
+        yield session, store, user
+        await session.rollback()
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
+
+
+async def _project(session, store, user, *, entity_type, local_id, payload, action="upsert"):
+    operation_id = uuid4()
+    await project_sync_operation(
+        session,
+        store_id=store.id,
+        actor_user_id=user.id,
+        operation_id=operation_id,
+        entity_type=entity_type,
+        local_id=local_id,
+        action=action,
+        payload=payload,
+    )
+    return operation_id
+
+
+@pytest.mark.asyncio
+async def test_projects_client_transaction_product_cash_and_employee(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="client-1",
+        payload={
+            "name": "Ali", "phone": "+998901112233",
+            "opening_balances": {"UZS": "150000", "USD": "12.50"},
+        },
+    )
+    client = await session.scalar(select(Client).where(Client.store_id == store.id))
+    assert client is not None and client.legacy_id == "client-1"
+    balances = (await session.scalars(
+        select(ClientOpeningBalance).where(ClientOpeningBalance.client_id == client.id)
+    )).all()
+    assert {row.currency: row.amount for row in balances} == {
+        "UZS": Decimal("150000.00"), "USD": Decimal("12.50"),
+    }
+
+    await _project(
+        session, store, user, entity_type="transaction", local_id="tx-1",
+        payload={
+            "client_local_id": "client-1", "kind": "debt", "amount": "50000",
+            "currency": "UZS", "date": "2026-12-21T10:00:00Z",
+        },
+    )
+    await _project(
+        session, store, user, entity_type="product", local_id="product-1",
+        payload={
+            "name": "Daftar", "currency": "UZS", "quantity": "3",
+            "sale_price": "12000", "cost_price": "9000",
+        },
+    )
+    await _project(
+        session, store, user, entity_type="cash_entry", local_id="cash-1",
+        payload={
+            "amount": "10000", "currency": "UZS", "direction": "in",
+            "category": "Savdo",
+        },
+    )
+    await _project(
+        session, store, user, entity_type="employee", local_id="employee-1",
+        payload={"name": "Vali", "role": "seller"},
+    )
+
+    assert await session.scalar(select(func.count()).select_from(FinancialTransaction)) == 1
+    assert await session.scalar(select(func.count()).select_from(Product)) == 1
+    assert await session.scalar(select(func.count()).select_from(CashEntry)) == 1
+    assert await session.scalar(select(func.count()).select_from(Employee)) == 1
+    assert await session.scalar(select(func.count()).select_from(AuditLog)) == 5
+
+
+@pytest.mark.asyncio
+async def test_transaction_cannot_resolve_client_from_another_store(db_session):
+    session, store_a, user = db_session
+    store_b = Store(name="Other Store", currency="UZS")
+    session.add(store_b)
+    await session.flush()
+    await _project(
+        session, store_a, user, entity_type="client", local_id="same-local-id",
+        payload={"name": "Tenant A Client"},
+    )
+    with pytest.raises(ValueError, match="not available"):
+        await _project(
+            session, store_b, user, entity_type="transaction", local_id="tx-cross-tenant",
+            payload={
+                "client_local_id": "same-local-id", "kind": "payment",
+                "amount": "100", "currency": "UZS",
+            },
+        )
+    assert await session.scalar(
+        select(func.count()).select_from(FinancialTransaction)
+    ) == 0
+
+
+@pytest.mark.asyncio
+async def test_opening_balance_is_immutable_and_cash_entries_are_append_only(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="client-2",
+        payload={"name": "Hasan", "opening_balances": {"UZS": "1000"}},
+    )
+    with pytest.raises(ValueError, match="immutable"):
+        await _project(
+            session, store, user, entity_type="client", local_id="client-2",
+            payload={"name": "Hasan Updated", "opening_balances": {"UZS": "2000"}},
+        )
+    await _project(
+        session, store, user, entity_type="cash_entry", local_id="cash-2",
+        payload={"amount": "500", "currency": "UZS", "direction": "out", "category": "Xarajat"},
+    )
+    with pytest.raises(ValueError, match="append-only"):
+        await _project(
+            session, store, user, entity_type="cash_entry", local_id="cash-2",
+            payload={"amount": "700", "currency": "UZS", "direction": "out", "category": "Xarajat"},
+        )
+
+
+@pytest.mark.asyncio
+async def test_client_delete_archives_without_removing_financial_history(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="client-3",
+        payload={"name": "Archived Client"},
+    )
+    client = await session.scalar(select(Client).where(Client.store_id == store.id))
+    await _project(
+        session, store, user, entity_type="client", local_id="client-3",
+        payload={}, action="delete",
+    )
+    await session.refresh(client)
+    assert client.is_active is False
+    assert await session.scalar(select(func.count()).select_from(Client)) == 1
+
+
+@pytest.mark.asyncio
+async def test_domain_projection_and_sync_receipt_rollback_together(db_session):
+    session, store, user = db_session
+    operation_id = uuid4()
+    with pytest.raises(RuntimeError, match="simulate later sync write failure"):
+        async with session.begin():
+            await project_sync_operation(
+                session,
+                store_id=store.id,
+                actor_user_id=user.id,
+                operation_id=operation_id,
+                entity_type="client",
+                local_id="atomic-client",
+                action="upsert",
+                payload={"name": "Atomic Client"},
+            )
+            session.add(SyncRecord(
+                store_id=store.id, entity_type="client", local_id="atomic-client",
+                payload={"name": "Atomic Client"}, version=1, is_deleted=False,
+            ))
+            session.add(SyncChange(
+                store_id=store.id, entity_type="client", local_id="atomic-client",
+                version=1, payload={"name": "Atomic Client"}, is_deleted=False,
+            ))
+            session.add(SyncOperation(
+                store_id=store.id, operation_id=operation_id,
+                request_hash="a" * 64, result={"operation_id": str(operation_id)},
+            ))
+            await session.flush()
+            raise RuntimeError("simulate later sync write failure")
+
+    assert await session.scalar(select(func.count()).select_from(Client)) == 0
+    assert await session.scalar(select(func.count()).select_from(AuditLog)) == 0
+    assert await session.scalar(select(func.count()).select_from(SyncRecord)) == 0
+    assert await session.scalar(select(func.count()).select_from(SyncChange)) == 0
+    assert await session.scalar(select(func.count()).select_from(SyncOperation)) == 0
