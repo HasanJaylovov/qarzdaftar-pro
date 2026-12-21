@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import Client
-from app.tenancy import TenantContext, require_roles, require_tenant
+from app.tenancy import TenantContext, require_permission, require_tenant
 
 router = APIRouter(prefix="/clients", tags=["clients"])
 
@@ -27,7 +27,7 @@ async def list_clients(ctx: TenantContext = Depends(require_tenant), db: AsyncSe
     return result.all()
 
 @router.post("", response_model=ClientRead, status_code=status.HTTP_201_CREATED)
-async def create_client(payload: ClientCreate, ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+async def create_client(payload: ClientCreate, ctx: TenantContext = Depends(require_permission("add_customer", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
     client = Client(store_id=ctx.store_id, name=payload.name.strip(), phone=payload.phone.strip() if payload.phone else None, note=payload.note)
     db.add(client)
     await db.commit()
