@@ -8,19 +8,19 @@ from app.db import get_db
 from app.models import Membership, Role, User
 from app.schemas import MemberBlockUpdate, MemberCreate, MemberRead
 from app.security import hash_password
-from app.tenancy import TenantContext, require_roles
+from app.tenancy import TenantContext, require_permission, require_roles
 
 router = APIRouter(prefix="/members", tags=["members"])
 
 
 @router.get("", response_model=list[MemberRead])
-async def list_members(ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+async def list_members(ctx: TenantContext = Depends(require_permission("view_employees")), db: AsyncSession = Depends(get_db)):
     result = await db.scalars(select(Membership).where(Membership.store_id == ctx.store_id).order_by(Membership.created_at))
     return result.all()
 
 
 @router.post("", response_model=MemberRead, status_code=status.HTTP_201_CREATED)
-async def create_member(payload: MemberCreate, ctx: TenantContext = Depends(require_roles("owner")), db: AsyncSession = Depends(get_db)):
+async def create_member(payload: MemberCreate, ctx: TenantContext = Depends(require_permission("manage_employees")), db: AsyncSession = Depends(get_db)):
     phone = payload.phone.strip()
     existing = await db.scalar(select(User).where(User.phone == phone))
     if existing:
@@ -48,7 +48,7 @@ async def create_member(payload: MemberCreate, ctx: TenantContext = Depends(requ
 async def set_member_block(
     membership_id: UUID,
     payload: MemberBlockUpdate,
-    ctx: TenantContext = Depends(require_roles("owner")),
+    ctx: TenantContext = Depends(require_permission("manage_employees")),
     db: AsyncSession = Depends(get_db),
 ):
     membership = await db.scalar(
