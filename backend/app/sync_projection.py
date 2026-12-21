@@ -74,11 +74,11 @@ async def project_sync_operation(
             client_id=client.id,
             amount=_decimal(payload, "amount"),
             kind=payload["kind"],
-            idempotency_key=f"sync:{operation_id}",
+            idempotency_key=f"sync:transaction:{local_id}",
             currency=payload["currency"],
             legacy_tx_id=local_id,
-            person_name_snapshot=client.name,
-            person_phone_snapshot=client.phone,
+            person_name_snapshot=payload.get("person_name_snapshot") or payload.get("person_name") or client.name,
+            person_phone_snapshot=payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone,
             occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
             due_date=payload.get("due_date"),
             status=payload.get("status"),
@@ -106,6 +106,16 @@ async def project_sync_operation(
             if row is None:
                 raise ValueError(f"{entity_type} does not exist")
             if entity_type == "client":
+                transaction_count = await db.scalar(select(__import__("sqlalchemy").func.count(FinancialTransaction.id)).where(
+                    FinancialTransaction.store_id == store_id,
+                    FinancialTransaction.client_id == row.id,
+                ))
+                opening_balance_count = await db.scalar(select(__import__("sqlalchemy").func.count(ClientOpeningBalance.id)).where(
+                    ClientOpeningBalance.store_id == store_id,
+                    ClientOpeningBalance.client_id == row.id,
+                ))
+                if transaction_count or opening_balance_count:
+                    raise ValueError("Client has financial history and cannot be archived")
                 row.is_active = False
             elif entity_type == "product":
                 row.is_active = False
@@ -178,6 +188,8 @@ async def project_sync_operation(
             domain_id = str(row.id)
         else:  # employee
             legacy_id = payload.get("legacy_id") or local_id
+            if legacy_id != local_id:
+                raise ValueError("employee legacy_id must match the sync local_id")
             row = await db.scalar(select(Employee).where(
                 Employee.store_id == store_id,
                 Employee.legacy_id == legacy_id,
