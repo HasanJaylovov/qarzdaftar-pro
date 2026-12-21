@@ -110,6 +110,8 @@ Android integration is not ready until:
 The feature branch now contains an initial tenant-scoped sync transport layer:
 
 - POST /api/v1/sync/devices registers an installation UUID for the authenticated user and store.
+- GET /api/v1/sync/devices lets the store owner inspect registered devices.
+- POST /api/v1/sync/devices/{device_id}/revoke lets the owner revoke a lost device; subsequent push and pull calls are denied.
 - POST /api/v1/sync/push accepts up to 100 operations, with stable operation UUIDs, entity allowlisting, expected-version checks, and per-operation results.
 - GET /api/v1/sync/pull requires the registered device_id and uses an opaque Base64URL cursor, bounded pages, and tombstones.
 - Device revocation is enforced for both push and pull requests.
