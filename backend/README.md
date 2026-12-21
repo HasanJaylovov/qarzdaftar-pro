@@ -17,25 +17,25 @@ uvicorn app.main:app --reload
 
 ## Database migrations
 
-Set `DATABASE_URL` to a PostgreSQL connection string using the `postgresql+asyncpg://` scheme. Application requests use asyncpg; Alembic's online migration runner uses psycopg.
+Set `DATABASE_URL` to a PostgreSQL connection string using `postgresql+asyncpg://`. Application requests use asyncpg; Alembic's online migration runner uses psycopg.
 
 ```bash
 alembic upgrade head
 ```
 
-The application does not create tables at startup. The initial migration creates tables from the declared SQLAlchemy metadata. Review schema changes and back up any database before applying migrations.
+The application does not create tables at startup. Migrations are versioned and explicitly define the schema; back up any database before applying them.
 
 ## Implemented API routes
 
-- `POST /api/v1/auth/register` — create an owner account and its first store.
-- `POST /api/v1/auth/login` — authenticate by phone and password; users with multiple store memberships must select a store.
-- `GET /api/v1/members` — owner/manager view of store memberships.
-- `POST /api/v1/members` — owner creates manager, cashier, or employee account.
-- `PATCH /api/v1/members/{id}/block` — owner blocks/unblocks a member.
+- `POST /api/v1/auth/register`, `POST /api/v1/auth/login`.
+- `GET /api/v1/members`, `POST /api/v1/members`, `PATCH /api/v1/members/{id}/block`.
 - `GET /api/v1/clients`, `GET /api/v1/clients/{id}`, `POST /api/v1/clients`.
 - `POST /api/v1/transactions/debt`, `POST /api/v1/transactions/payment`, `GET /api/v1/transactions`.
+- `GET /api/v1/products`, `POST /api/v1/products`, `POST /api/v1/products/{id}/adjust`.
+- `GET /api/v1/cash/summary`, `GET /api/v1/cash/entries`, `POST /api/v1/cash/entries`.
+- `GET /api/v1/reports/summary`.
 
-Debt/payment requests require an `Idempotency-Key` header.
+Debt/payment requests require an `Idempotency-Key` header. Cash and stock changes are audit logged.
 
 ## Security notes
 
