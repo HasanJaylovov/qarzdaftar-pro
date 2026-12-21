@@ -93,8 +93,13 @@ async def test_projects_client_transaction_product_cash_and_employee(db_session)
         payload={
             "client_local_id": "client-1", "kind": "debt", "amount": "50000",
             "currency": "UZS", "date": "2026-12-21T10:00:00Z",
+            "person_name": "Ali at transaction time",
         },
     )
+    transaction = await session.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == store.id))
+    assert transaction.person_name_snapshot == "Ali at transaction time"
+    assert transaction.idempotency_key == "sync:transaction:tx-1"
+
     await _project(
         session, store, user, entity_type="product", local_id="product-1",
         payload={
@@ -220,3 +225,27 @@ async def test_domain_projection_and_sync_receipt_rollback_together(db_session):
     assert await session.scalar(select(func.count()).select_from(SyncRecord)) == 0
     assert await session.scalar(select(func.count()).select_from(SyncChange)) == 0
     assert await session.scalar(select(func.count()).select_from(SyncOperation)) == 0
+
+
+
+@pytest.mark.asyncio
+async def test_client_with_financial_history_cannot_be_archived(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="client-history",
+        payload={"name": "History Client"},
+    )
+    await _project(
+        session, store, user, entity_type="transaction", local_id="history-tx",
+        payload={
+            "client_local_id": "client-history", "kind": "debt",
+            "amount": "1000", "currency": "UZS",
+        },
+    )
+    with pytest.raises(ValueError, match="financial history"):
+        await _project(
+            session, store, user, entity_type="client", local_id="client-history",
+            payload={}, action="delete",
+        )
+    client = await session.scalar(select(Client).where(Client.legacy_id == "client-history"))
+    assert client.is_active is True
