@@ -157,6 +157,7 @@ async def project_sync_operation(
             row.currency = payload["currency"]
             row.supplier = payload.get("supplier")
             row.is_active = True
+            await db.flush()
             domain_id = str(row.id)
         elif entity_type == "cash_entry":
             if row is not None:
@@ -170,7 +171,8 @@ async def project_sync_operation(
                 creator_label=payload.get("creator_label"), created_by=actor_user_id,
             )
             db.add(row)
-            domain_id = str(row.id or operation_id)
+            await db.flush()
+            domain_id = str(row.id)
         else:  # employee
             legacy_id = payload.get("legacy_id") or local_id
             row = await db.scalar(select(Employee).where(
