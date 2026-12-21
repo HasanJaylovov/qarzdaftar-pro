@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import Store, SyncChange, SyncDevice, SyncOperation, SyncRecord
 from app.sync_validation import validate_sync_payload
-from app.tenancy import TenantContext, require_roles, require_tenant
+from app.tenancy import TenantContext, has_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/sync", tags=["offline sync"])
 _ALLOWED_ENTITIES = {"client", "transaction", "product", "cash_entry", "employee"}
@@ -229,11 +229,25 @@ async def push_changes(
 
     results: list[OperationResult] = []
     for operation in payload.operations:
-        if ctx.role == "employee":
+        permission_by_operation = {
+            ("client", "upsert"): ("add_customer", ("manager",)),
+            ("client", "delete"): ("delete_customer", ()),
+            ("transaction", "upsert"): (
+                "accept_payment" if operation.payload.get("kind") == "payment" else "create_debt",
+                ("manager", "cashier") if operation.payload.get("kind") == "payment" else ("manager",),
+            ),
+            ("product", "upsert"): ("manage_products", ("manager",)),
+            ("product", "delete"): ("manage_products", ("manager",)),
+            ("cash_entry", "upsert"): ("cash_operations", ("manager", "cashier")),
+            ("employee", "upsert"): ("manage_employees", ()),
+            ("employee", "delete"): ("manage_employees", ()),
+        }
+        permission, defaults = permission_by_operation[(operation.entity_type, operation.action)]
+        if not has_permission(ctx, permission, default_roles=defaults):
             results.append(OperationResult(
                 operation_id=operation.operation_id, status="rejected",
                 entity_type=operation.entity_type, local_id=operation.local_id,
-                error="Sync write access is not enabled for the employee role",
+                error=f"Missing permission: {permission}",
             ))
             continue
         if ctx.role == "cashier" and operation.entity_type not in {"transaction", "cash_entry"}:
