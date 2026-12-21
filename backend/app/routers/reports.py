@@ -34,7 +34,7 @@ async def store_summary(
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
     base_currency = store.currency if store else "UZS"
     clients_count = await db.scalar(
-        select(func.count(Client.id)).where(Client.store_id == ctx.store_id)
+        select(func.count(Client.id)).where(Client.store_id == ctx.store_id, Client.is_active.is_(True))
     )
     totals = await db.execute(
         select(
