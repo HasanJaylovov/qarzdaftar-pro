@@ -3,6 +3,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 import pytest_asyncio
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -25,7 +26,7 @@ from app.models import (
     User,
 )
 from app.sync_projection import project_sync_operation
-from app.routers.sync import PushRequest, SyncOperationInput, push_changes
+from app.routers.sync import PushRequest, SyncOperationInput, push_changes, pull_changes
 from app.tenancy import TenantContext
 
 
@@ -361,3 +362,69 @@ async def test_cashier_cannot_push_debt_transaction(db_session):
     assert await session.scalar(
         select(func.count()).select_from(FinancialTransaction)
     ) == 0
+
+
+
+@pytest.mark.asyncio
+async def test_revoked_device_cannot_push_or_pull(db_session):
+    session, store, user = db_session
+    device_id = uuid4()
+    session.add(SyncDevice(
+        store_id=store.id, device_id=device_id, user_id=user.id,
+        app_version="25.0", device_name="Revoked device", is_revoked=True,
+    ))
+    await session.commit()
+    ctx = TenantContext(
+        user_id=user.id, store_id=store.id, role="owner", permissions="{}",
+    )
+    operation = SyncOperationInput(
+        operation_id=uuid4(), entity_type="client", local_id="revoked-client",
+        action="upsert", expected_version=0, payload={"name": "Must not sync"},
+    )
+    with pytest.raises(HTTPException) as push_error:
+        await push_changes(
+            PushRequest(device_id=device_id, operations=[operation]), ctx, session,
+        )
+    assert push_error.value.status_code == 403
+
+    with pytest.raises(HTTPException) as pull_error:
+        await pull_changes(device_id=device_id, cursor="", limit=100, ctx=ctx, db=session)
+    assert pull_error.value.status_code == 403
+    assert await session.scalar(select(func.count()).select_from(Client)) == 0
+
+
+@pytest.mark.asyncio
+async def test_device_registered_to_another_user_cannot_sync(db_session):
+    session, store, user = db_session
+    other_user = User(
+        phone=f"+997{uuid4().int % 10**9:09d}",
+        full_name="Different User",
+        password_hash="test-hash",
+    )
+    session.add(other_user)
+    await session.flush()
+    device_id = uuid4()
+    session.add(SyncDevice(
+        store_id=store.id, device_id=device_id, user_id=other_user.id,
+        app_version="25.0", device_name="Another user's device",
+    ))
+    await session.commit()
+    ctx = TenantContext(
+        user_id=user.id, store_id=store.id, role="owner", permissions="{}",
+    )
+
+    with pytest.raises(HTTPException) as push_error:
+        await push_changes(
+            PushRequest(device_id=device_id, operations=[
+                SyncOperationInput(
+                    operation_id=uuid4(), entity_type="client", local_id="foreign-client",
+                    action="upsert", expected_version=0, payload={"name": "Foreign"},
+                ),
+            ]),
+            ctx, session,
+        )
+    assert push_error.value.status_code == 403
+
+    with pytest.raises(HTTPException) as pull_error:
+        await pull_changes(device_id=device_id, cursor="", limit=100, ctx=ctx, db=session)
+    assert pull_error.value.status_code == 403
