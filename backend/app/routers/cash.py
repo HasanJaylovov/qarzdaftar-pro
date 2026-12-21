@@ -38,7 +38,7 @@ async def cash_summary(ctx: TenantContext = Depends(require_permission("cash_ope
     return CashSummary(total_in=total_in, total_out=total_out, balance=total_in-total_out)
 
 @router.get("/entries", response_model=list[CashEntryRead])
-async def list_cash_entries(ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+async def list_cash_entries(ctx: TenantContext = Depends(require_permission("cash_operations", default_roles=("manager", "cashier"))), db: AsyncSession = Depends(get_db)): 
     result = await db.scalars(select(CashEntry).where(CashEntry.store_id == ctx.store_id).order_by(CashEntry.created_at.desc()).limit(500))
     return result.all()
 
