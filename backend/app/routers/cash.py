@@ -14,7 +14,7 @@ router = APIRouter(prefix="/cash", tags=["cash"])
 
 class CashEntryCreate(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
-    currency: str = Field(default="UZS", pattern="^(UZS|USD)$")
+    currency: str | None = Field(default=None, pattern="^(UZS|USD)$")
     direction: str = Field(pattern="^(in|out)$")
     category: str = Field(min_length=2, max_length=80)
     note: str | None = None
@@ -96,10 +96,12 @@ async def create_cash_entry(
     ctx: TenantContext = Depends(require_permission("cash_operations", default_roles=("manager", "cashier"))),
     db: AsyncSession = Depends(get_db),
 ):
+    store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
+    currency = payload.currency or (store.currency if store else "UZS")
     entry_id = uuid4()
     entry = CashEntry(
         id=entry_id, store_id=ctx.store_id, amount=payload.amount,
-        currency=payload.currency, direction=payload.direction,
+        currency=currency, direction=payload.direction,
         category=payload.category.strip(), note=payload.note, created_by=ctx.user_id,
     )
     db.add(entry)
@@ -107,7 +109,7 @@ async def create_cash_entry(
         store_id=ctx.store_id, actor_user_id=ctx.user_id,
         action=f"cash.{payload.direction}", entity_type="cash_entry",
         entity_id=str(entry_id),
-        details=json.dumps({"category": payload.category, "currency": payload.currency}),
+        details=json.dumps({"category": payload.category, "currency": currency}),
     ))
     await db.commit()
     await db.refresh(entry)
