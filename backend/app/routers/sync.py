@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
-from app.models import SyncChange, SyncDevice, SyncOperation, SyncRecord
+from app.models import Store, SyncChange, SyncDevice, SyncOperation, SyncRecord
 from app.tenancy import TenantContext, require_tenant
 
 router = APIRouter(prefix="/sync", tags=["offline sync"])
@@ -171,6 +171,8 @@ async def push_changes(
             ))
             continue
 
+        # Serialize writes per store so the monotonic pull cursor cannot skip a late commit.
+        await db.scalar(select(Store).where(Store.id == ctx.store_id).with_for_update())
         digest = _request_hash(operation)
         prior = await db.scalar(
             select(SyncOperation).where(
