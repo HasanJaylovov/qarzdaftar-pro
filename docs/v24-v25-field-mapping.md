@@ -23,7 +23,7 @@ Database: `qarzfy_master_permanent.db`, schema version 5.
 | Client name / phone | `clients.name`, `clients.phone` | Trim only surrounding whitespace; do not merge same-name people automatically. |
 | Supplier flag | Client classification field | Add an explicit customer/supplier classification; do not infer it from transaction text. |
 | Address / folder / due date | Client profile fields | Preserve the original values; add columns before import. |
-| USD and UZS balances | Separate opening-balance ledger entries | Keep currencies separate. Use exact decimal strings; do not convert through binary floating point. |
+| USD and UZS balances | `client_opening_balances` (one row per client and currency) | Keep currencies separate. Preserve the source decimal text in `legacy_amount_text`; do not convert through binary floating point. |
 | Transaction ID / kind | Transaction legacy ID and type | Preserve `tx_id` and original kind; do not regenerate random IDs during import. |
 | Person reference | Stable client legacy reference | Resolve by verified legacy client ID or an explicit reconciliation choice, not by name alone. |
 | Amount / currency / dates / status | Financial transaction fields | Preserve amount representation only after confirming V24 formatting/scale from code; never assume cents or whole units. |
@@ -32,11 +32,11 @@ Database: `qarzfy_master_permanent.db`, schema version 5.
 | Employee role / salary type | Employee and membership fields | Keep salary metadata separate from access-control role. Require owner review of permission mapping. |
 | User/store metadata | Store and owner membership | Never migrate the V24 password into V25. Owner creates or links a V25 account and verifies the destination store. |
 
-## Known V25 gaps
+## Current V25 schema coverage
 
-The current V25 relational models do not yet represent all V24 fields above. In particular, client address/folder/due date/supplier/opening balances, transaction legacy ID/person snapshot/date/due date/status/currency, product barcode/cost price/currency/supplier, cash payment type/date/creator/currency, and employee salary metadata need explicit model and migration support.
+Migration `0004_v24_field_coverage` and the SQLAlchemy models now include the V24 profile fields: client address/folder/due date/supplier classification; currency-specific opening-balance rows; transaction legacy ID, person snapshots, event/due dates, status, currency and supplier flag; product barcode/cost price/currency/supplier; cash payment type/event date/creator label/currency; employee salary type; and store address/category. Legacy IDs are unique within a store where applicable. Opening balances are represented separately by currency rather than mixed into the ordinary transaction amount.
 
-The current sync transport stores versioned JSON documents in sync tables; it does not yet project them into the relational tables used by the dashboard. Payload validation is an early guard, not a substitute for the final domain schema or import mapping.
+This is schema coverage only. The current sync transport still stores versioned JSON documents in sync tables; it does not yet project them into the relational tables used by the dashboard. Payload validation is an early guard, not a substitute for the final domain schema or import mapping. V24 numeric scale and date parsing must be verified against source behavior before any import.
 
 ## Migration gates
 
