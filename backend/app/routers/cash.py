@@ -43,7 +43,7 @@ async def list_cash_entries(ctx: TenantContext = Depends(require_tenant), db: As
     return result.all()
 
 @router.post("/entries", response_model=CashEntryRead, status_code=status.HTTP_201_CREATED)
-async def create_cash_entry(payload: CashEntryCreate, ctx: TenantContext = Depends(require_roles("owner", "manager", "cashier")), db: AsyncSession = Depends(get_db)):
+async def create_cash_entry(payload: CashEntryCreate, ctx: TenantContext = Depends(require_permission("cash_operations", default_roles=("manager", "cashier"))), db: AsyncSession = Depends(get_db)):
     entry_id = uuid4()
     entry = CashEntry(id=entry_id, store_id=ctx.store_id, amount=payload.amount, direction=payload.direction, category=payload.category.strip(), note=payload.note, created_by=ctx.user_id)
     db.add(entry)
