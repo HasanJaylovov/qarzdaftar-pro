@@ -18,8 +18,22 @@ def upgrade() -> None:
     op.add_column("clients", sa.Column("folder", sa.String(120), nullable=True))
     op.add_column("clients", sa.Column("due_date", sa.String(40), nullable=True))
     op.add_column("clients", sa.Column("is_supplier", sa.Boolean(), nullable=False, server_default=sa.false()))
-    op.add_column("clients", sa.Column("opening_balance_uzs", sa.Numeric(18, 2), nullable=False, server_default="0"))
-    op.add_column("clients", sa.Column("opening_balance_usd", sa.Numeric(18, 2), nullable=False, server_default="0"))
+    op.create_unique_constraint("uq_client_store_legacy_id", "clients", ["store_id", "legacy_id"])
+    op.create_table(
+        "client_opening_balances",
+        sa.Column("id", sa.Uuid(), primary_key=True),
+        sa.Column("store_id", sa.Uuid(), sa.ForeignKey("stores.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("client_id", sa.Uuid(), sa.ForeignKey("clients.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column("currency", sa.String(3), nullable=False),
+        sa.Column("amount", sa.Numeric(18, 2), nullable=False),
+        sa.Column("legacy_amount_text", sa.String(80), nullable=True),
+        sa.Column("created_by", sa.Uuid(), sa.ForeignKey("users.id"), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.UniqueConstraint("store_id", "client_id", "currency", name="uq_opening_balance_store_client_currency"),
+    )
+    op.create_index("ix_client_opening_balances_store_id", "client_opening_balances", ["store_id"])
+    op.create_index("ix_client_opening_balances_client_id", "client_opening_balances", ["client_id"])
+    op.create_index("ix_opening_balances_store", "client_opening_balances", ["store_id"])
 
     # Keep imported financial rows immutable and retain their original identifiers.
     op.add_column("transactions", sa.Column("currency", sa.String(3), nullable=False, server_default="UZS"))
@@ -61,6 +75,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("employees")
+    op.drop_table("client_opening_balances")
+    op.drop_constraint("uq_client_store_legacy_id", "clients", type_="unique")
     op.drop_constraint("uq_transaction_store_legacy_tx_id", "transactions", type_="unique")
     for table, column in [
         ("cash_entries", "creator_label"),
@@ -79,8 +95,6 @@ def downgrade() -> None:
         ("transactions", "person_name_snapshot"),
         ("transactions", "legacy_tx_id"),
         ("transactions", "currency"),
-        ("clients", "opening_balance_usd"),
-        ("clients", "opening_balance_uzs"),
         ("clients", "is_supplier"),
         ("clients", "due_date"),
         ("clients", "folder"),
