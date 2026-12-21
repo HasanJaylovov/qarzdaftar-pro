@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import Store, SyncChange, SyncDevice, SyncOperation, SyncRecord
+from app.sync_validation import validate_sync_payload
 from app.tenancy import TenantContext, require_roles, require_tenant
 
 router = APIRouter(prefix="/sync", tags=["offline sync"])
@@ -55,6 +56,10 @@ class SyncOperationInput(BaseModel):
         encoded = json.dumps(self.payload, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > 65536:
             raise ValueError("Sync payload must not exceed 64 KiB")
+        try:
+            validate_sync_payload(self.entity_type, self.action, self.payload)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
         return self
 
 
