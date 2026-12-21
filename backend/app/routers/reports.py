@@ -16,7 +16,7 @@ class StoreSummary(BaseModel):
     outstanding_balance: Decimal
 
 @router.get("/summary", response_model=StoreSummary)
-async def store_summary(ctx: TenantContext = Depends(require_roles("owner", "manager")), db: AsyncSession = Depends(get_db)):
+async def store_summary(ctx: TenantContext = Depends(require_permission("view_reports", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
     clients_count = await db.scalar(select(func.count(Client.id)).where(Client.store_id == ctx.store_id))
     totals = await db.execute(
         select(
