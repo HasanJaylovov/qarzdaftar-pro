@@ -141,8 +141,11 @@ async def project_sync_operation(
                     )
                     db.add(balance)
                 else:
-                    balance.amount = _decimal({"amount": amount}, "amount")
-                    balance.legacy_amount_text = str(amount)
+                    incoming_amount = _decimal({"amount": amount}, "amount")
+                    if balance.amount != incoming_amount:
+                        raise ValueError(
+                            f"Opening balance for {currency} already exists and is immutable"
+                        )
             domain_id = str(row.id)
         elif entity_type == "product":
             if row is None:
