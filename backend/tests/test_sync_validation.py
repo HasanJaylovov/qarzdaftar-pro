@@ -39,14 +39,14 @@ def test_transaction_rejects_zero_amount():
 
 def test_cash_accepts_canonical_direction():
     validate_sync_payload("cash_entry", "upsert", {
-        "amount": "50000", "currency": "UZS", "direction": "in",
+        "amount": "50000", "currency": "UZS", "direction": "in", "category": "Savdo",
     })
 
 
 def test_cash_rejects_unknown_direction():
     with pytest.raises(ValueError, match="direction must be in or out"):
         validate_sync_payload("cash_entry", "upsert", {
-            "amount": "50000", "currency": "UZS", "direction": "kirim",
+            "amount": "50000", "currency": "UZS", "direction": "kirim", "category": "Savdo",
         })
 
 
