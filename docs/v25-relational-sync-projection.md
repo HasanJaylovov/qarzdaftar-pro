@@ -19,7 +19,7 @@ It must remain unique and tenant-scoped. Do not trust a client-supplied server U
 | Sync entity | Relational target | Current identity coverage | Required action |
 |---|---|---|---|
 | client | clients | `clients.legacy_id` | Implemented: resolve/create by store + legacy_id; archive via `is_active` |
-| transaction | transactions | `transactions.legacy_tx_id` and idempotency_key | Implemented: resolve client_local_id within same store; idempotency key derives from operation UUID and local transaction ID is unique per store |
+| transaction | transactions | `transactions.legacy_tx_id` and idempotency_key | Implemented: resolve client_local_id within same store; idempotency key derives from the stable transaction local ID and is unique per store |
 | product | products | `products.local_id` | Implemented in migration 0005; resolve by store + local_id |
 | cash_entry | cash_entries | `cash_entries.local_id` | Implemented in migration 0005; append-only, resolve by store + local_id |
 | employee | employees | `employees.legacy_id` | Implemented: resolve/create by store + legacy_id |
@@ -47,13 +47,13 @@ If domain projection fails, none of the domain row, sync document, change event,
 - Name, phone, address, folder, due date, supplier classification, and note map to Client.
 - Opening balances are separate rows by currency (UZS and USD); never sum unlike currencies.
 - Opening balances are import/opening facts, not mutable profile fields. The projection creates them once per client/currency; a repeated identical value is accepted, while a changed value is rejected.
-- A client delete is a soft archive only when no financial history would be hidden. Do not hard-delete a client referenced by transactions or opening balances.
+- A client delete is a soft archive only when no financial history would be hidden. The projection rejects archival when transactions or opening balances exist.
 
 ### Transaction
 - Require `client_local_id`; resolve it only within the current store.
 - Reject the operation if the client has not been projected yet. The Android outbox must enqueue client creation before its transactions.
 - Transactions are append-only. No update or delete operation is permitted.
-- Preserve amount, currency, kind, note, due date, status, supplier flag, occurred_at, and original person snapshots.
+- Preserve amount, currency, kind, note, due date, status, supplier flag, occurred_at, and original person snapshots. Snapshot fields use the payload when supplied, falling back to the current client profile.
 - Use a deterministic idempotency key based on the scoped local identity. Replaying the same operation must not create a second debt/payment.
 
 ### Product
@@ -84,7 +84,9 @@ Financial records (`transaction`, `cash_entry`) cannot be deleted or updated. Fo
 - Employee data access and employee-row sync permissions must remain separately controlled.
 - Pull filtering must use the same normalized transaction kind and explicit permission overrides as push.
 
-## 7. Required regression tests
+## 7. Regression test coverage
+
+PostgreSQL integration tests are now included in `backend/tests/test_sync_projection_integration.py`; the backend CI workflow provisions a disposable PostgreSQL 16 service. The workflow has not yet reported a run for the latest feature-branch commits, so this coverage is added but not yet verified by CI.
 
 - New operation projects the expected relational row and sync document atomically.
 - Same operation ID + same request returns already_applied and creates no duplicate.
@@ -100,9 +102,9 @@ Financial records (`transaction`, `cash_entry`) cannot be deleted or updated. Fo
 - Product/cash local-ID uniqueness is enforced per store.
 - A failed projection leaves no SyncOperation receipt, SyncChange, SyncRecord mutation, or partial domain row.
 
-## 8. Release gates
+## 8. Remaining release gates
 
-1. Run isolated async database integration tests for every projected entity, tenant isolation, operation replay, client dependency ordering, and rollback atomicity.
-2. Run backend CI and APK CI on the same feature-branch commit; the current projection commits do not yet have reported workflow runs.
+1. Verify the PostgreSQL integration suite in GitHub Actions, then add route-level tests for same-operation replay, changed-payload conflicts, expected-version conflicts, and permission enforcement.
+2. Run backend CI and APK CI on the same feature-branch commit; the latest commits do not yet have reported workflow runs.
 3. Implement Android outbox enqueue hooks and WorkManager only after the integration tests pass.
 4. Keep V24 local data and PythonAnywhere subscription sync untouched until an owner-approved migration rehearsal passes.
