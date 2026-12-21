@@ -55,6 +55,17 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+data class SyncOutboxOperation(
+    val operationId: String,
+    val entityType: String,
+    val localId: String,
+    val action: String,
+    val expectedVersion: Int,
+    val payloadJson: String,
+    val createdAt: Long,
+    val attemptCount: Int
+)
+
 data class ClientRec(
     val id: Int,
     val name: String,
@@ -341,6 +352,96 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("is_supplier", supplier)
         c.close()
         enqueueSyncOperation(db, "transaction", txId, payload)
+    }
+
+    fun getPendingSyncOperations(limit: Int = 50): List<SyncOutboxOperation> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val now = System.currentTimeMillis()
+        val c = readableDatabase.rawQuery(
+            "SELECT operation_id, entity_type, entity_local_id, operation_type, expected_version, payload_json, created_at, attempt_count FROM sync_outbox WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY CAST(created_at AS INTEGER) ASC, rowid ASC LIMIT ?",
+            arrayOf(now.toString(), safeLimit.toString())
+        )
+        val result = mutableListOf<SyncOutboxOperation>()
+        while (c.moveToNext()) {
+            result.add(SyncOutboxOperation(
+                operationId = c.getString(0),
+                entityType = c.getString(1),
+                localId = c.getString(2),
+                action = c.getString(3),
+                expectedVersion = c.getInt(4),
+                payloadJson = c.getString(5),
+                createdAt = c.getString(6)?.toLongOrNull() ?: 0L,
+                attemptCount = c.getInt(7)
+            ))
+        }
+        c.close()
+        return result
+    }
+
+    fun getPendingSyncCount(): Int {
+        return android.database.DatabaseUtils.longForQuery(
+            readableDatabase,
+            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending'",
+            null
+        ).toInt()
+    }
+
+    fun markSyncOperationRetry(operationId: String, error: String, nextAttemptAt: Long) {
+        val values = ContentValues().apply {
+            put("attempt_count", android.database.DatabaseUtils.longForQuery(
+                writableDatabase,
+                "SELECT attempt_count + 1 FROM sync_outbox WHERE operation_id = ?",
+                arrayOf(operationId)
+            ).toInt())
+            put("next_attempt_at", nextAttemptAt)
+            put("last_error", error.take(1000))
+            put("state", "pending")
+        }
+        writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+    }
+
+    fun markSyncOperationConflict(operationId: String, error: String) {
+        val values = ContentValues().apply {
+            put("state", "conflict")
+            put("last_error", error.take(1000))
+        }
+        writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+    }
+
+    fun acknowledgeSyncOperation(operationId: String, entityType: String, localId: String, serverVersion: Int) {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            val values = ContentValues().apply {
+                put("state", "synced")
+                putNull("last_error")
+                put("next_attempt_at", 0)
+            }
+            db.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+            val mapping = ContentValues().apply {
+                put("entity_type", entityType)
+                put("entity_local_id", localId)
+                putNull("server_entity_id")
+                put("server_version", serverVersion)
+                put("updated_at", nowStr())
+            }
+            db.insertWithOnConflict("sync_entity_map", null, mapping, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun getSyncCursor(): String {
+        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = 'pull_cursor' LIMIT 1", null)
+        val value = if (c.moveToFirst()) c.getString(0) else ""
+        c.close()
+        return value ?: ""
+    }
+
+    fun saveSyncCursor(cursor: String) {
+        val values = ContentValues().apply {
+            put("key", "pull_cursor")
+            put("value", cursor)
+            put("updated_at", nowStr())
+        }
+        writableDatabase.insertWithOnConflict("sync_metadata", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     fun saveAccount(phone: String, pass: String, sId: String, sName: String, sAddr: String, sCat: String, cur: String, exp: Long) {
