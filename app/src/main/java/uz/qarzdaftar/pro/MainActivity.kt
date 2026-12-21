@@ -512,9 +512,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val saved = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
         if (saved.moveToFirst()) enqueueClientSync(db, saved.getLong(0))
         saved.close()
-        if (triggerAutoBackup) onDataChangedCallback?.invoke()
-    
         }
+        if (triggerAutoBackup) onDataChangedCallback?.invoke()
 }
 
     fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean) {
