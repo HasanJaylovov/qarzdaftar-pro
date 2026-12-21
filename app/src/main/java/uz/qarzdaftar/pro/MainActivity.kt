@@ -477,6 +477,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             "UPDATE transactions SET person_name = ?, person_phone = ? WHERE person_name = ? AND is_supplier = ?",
             arrayOf<Any>(cleanNewName, cleanNewPhone, oldName, supFlag)
         )
+        val updated = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanNewName, supFlag.toString()))
+        if (updated.moveToFirst()) enqueueClientSync(db, updated.getLong(0))
+        updated.close()
         onDataChangedCallback?.invoke()
     }
 
@@ -501,11 +504,13 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("is_supplier", supFlag)
             put("due_date", dueDate.ifEmpty { "Muddat yo'q" })
         }
-        if (exists && existingId != -1) {
+        val clientId = if (exists && existingId != -1) {
             db.update("clients", cv, "id = ?", arrayOf(existingId.toString()))
+            existingId.toLong()
         } else {
             db.insert("clients", null, cv)
         }
+        if (clientId > 0) enqueueClientSync(db, clientId)
     }
 
     fun insertTransactionDirect(
@@ -546,6 +551,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("is_supplier", supFlag)
         }
         db.insert("transactions", null, cv)
+        enqueueTransactionSync(db, finalTxId)
     }
 
     fun insertKassaDirect(type: String, category: String, amount: Long, currency: String, payType: String, date: String, note: String, creator: String) {
@@ -561,7 +567,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("note", note)
             put("creator", creator.ifEmpty { "Avto" })
         }
-        db.insert("kassa", null, cv)
+        val rowId = db.insert("kassa", null, cv)
+        if (rowId > 0) enqueueSyncOperation(db, "cash_entry", rowId.toString(), JSONObject()
+            .put("direction", if ((type.ifEmpty { "Kirim" }) == "Kirim") "in" else "out")
+            .put("category", category.ifBlank { "Umumiy" }).put("amount", amount)
+            .put("currency", currency.ifEmpty { "UZS" }).put("payment_type", payType.ifEmpty { "Naqd" })
+            .put("date", date).put("note", note).put("creator_label", creator.ifEmpty { "Avto" }))
     }
 
     fun deletePersonFromRegistryCompletely(personName: String, isSupplier: Boolean) {
