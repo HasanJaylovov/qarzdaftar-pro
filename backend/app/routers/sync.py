@@ -236,9 +236,11 @@ async def push_changes(
                 "accept_payment" if operation.payload.get("kind") == "payment" else "create_debt",
                 ("manager", "cashier") if operation.payload.get("kind") == "payment" else ("manager",),
             ),
+            ("transaction", "delete"): ("create_debt", ()),
             ("product", "upsert"): ("manage_products", ("manager",)),
             ("product", "delete"): ("manage_products", ("manager",)),
             ("cash_entry", "upsert"): ("cash_operations", ("manager", "cashier")),
+            ("cash_entry", "delete"): ("cash_operations", ()),
             ("employee", "upsert"): ("manage_employees", ()),
             ("employee", "delete"): ("manage_employees", ()),
         }
