@@ -132,7 +132,7 @@ The Android feature branch now bumps the SQLiteOpenHelper schema version from 5 
 
 These tables are created with `CREATE TABLE IF NOT EXISTS` inside the existing schema creation path. The existing `users`, `clients`, `transactions`, `products`, `kassa`, and `employees` tables are not dropped, renamed, rewritten, or re-keyed.
 
-**Not enabled yet:** no existing V24 write path inserts into `sync_outbox`; no worker sends ledger data; no V25 endpoint is called by the Android app. This is deliberate until server-side relational projection and a real V24 field-by-field migration mapping are complete. The database schema change must pass a debug APK build and a migration rehearsal against a disposable copy before release.
+**Current state:** selected Android write paths now append new V25 operations to `sync_outbox` (see section 12). No worker sends ledger data, no V25 endpoint is called by the Android app, and no existing V24 records are backfilled. The database schema change and outbox capture still require a debug APK build and a migration rehearsal against a disposable copy before release.
 
 
 ## 11. Sync payload validation hardening
@@ -154,4 +154,15 @@ The Android feature branch now writes initial V25 outbox operations for newly cr
 Pending mutable client/product/employee upserts are coalesced before transmission, and the last acknowledged server version is read from sync_entity_map when a new operation is created. Financial transaction and cash-entry operations remain separate append-only records.
 
 **Current limitation:** this is only the first capture layer. Some legacy mutation paths (profile edits, bulk import/restore, product stock edits, transaction status/reversal and other direct SQL writes) still need explicit mapping. The current implementation does not yet provide the end-to-end SQLite transaction guarantee for every business write plus outbox insert. No WorkManager sender, V25 authentication flow, device registration UI, pull reconciliation, or automatic upload is enabled. Existing V24 records are not backfilled. Do not enable production sync until these gaps are closed and tested on a disposable database copy.
+
+## 13. Expanded legacy write-path coverage
+
+A follow-up pass added outbox capture to additional V24 helper methods:
+
+- Client profile updates enqueue the resulting client profile.
+- The legacy insert-or-update client helper enqueues the affected client.
+- The legacy direct transaction insert helper enqueues the transaction.
+- The legacy direct cash insert helper enqueues the cash entry.
+
+The capture is still incomplete. The older destructive history-reset and registry-delete paths intentionally have no V25 mapping: the V25 ledger is append-only and cannot safely mirror local hard deletion. Status changes and balance adjustments in older flows also need an explicit event/reversal contract before they can be synced. Product edits/stock changes and employee edits/deletes still need coverage. In addition, the business-row write and outbox insert are not yet wrapped in one SQLite transaction across all legacy paths. Background upload remains disabled.
 
