@@ -71,3 +71,16 @@ def test_cashier_pull_hides_debt_transactions():
 def test_employee_has_no_sync_pull_visibility():
     change = SimpleNamespace(entity_type="client", payload={"name": "Ali"})
     assert not _visible_to_role("employee", change)
+
+
+
+def test_cashier_explicit_permission_can_hide_cash_data():
+    cash = SimpleNamespace(entity_type="cash_entry", payload={"amount": "100"})
+    assert _visible_to_role("cashier", cash)
+    assert not _visible_to_role("cashier", cash, '{"cash_operations": false}')
+
+
+def test_employee_can_pull_only_explicitly_granted_entities():
+    client = SimpleNamespace(entity_type="client", payload={"name": "Ali"})
+    assert not _visible_to_role("employee", client)
+    assert _visible_to_role("employee", client, '{"view_customers": true}')
