@@ -1,12 +1,12 @@
 # QarzFy V25 Relational Sync Projection
 
-Status: design gate; projection is not implemented by this document.
+Status: first implementation integrated on the feature branch; isolated database integration tests and current-commit CI are still release gates.
 
 ## 1. Current transport behavior
 
-`POST /api/v1/sync/push` currently writes versioned JSON documents to `sync_records`, `sync_changes`, and `sync_operations`. The dashboard and existing REST endpoints read the relational domain tables. A successful transport acknowledgement therefore does not yet mean that a client, transaction, product, cash entry, or employee is visible in the business application.
+`POST /api/v1/sync/push` now projects validated operations into relational domain tables and writes the sync document, change-feed event, operation receipt, and audit row in the same per-operation transaction. The first implementation covers clients, transactions, products, cash entries, and employees. Projection failures are rejected or returned as conflicts and do not create a sync receipt or advance the record version.
 
-Do not enable Android background ledger sync until this projection is implemented and tested.
+Android background ledger sync must remain disabled until isolated database integration tests pass and the V24 outbox mapping is verified.
 
 ## 2. Stable identity
 
@@ -18,11 +18,11 @@ It must remain unique and tenant-scoped. Do not trust a client-supplied server U
 
 | Sync entity | Relational target | Current identity coverage | Required action |
 |---|---|---|---|
-| client | clients | `clients.legacy_id` | Resolve/create by store + legacy_id |
-| transaction | transactions | `transactions.legacy_tx_id` and idempotency_key | Resolve client_local_id within same store; use deterministic idempotency key derived from store/entity/local ID |
-| product | products | no legacy local ID | Add nullable local ID and unique store-scoped constraint in a new migration |
-| cash_entry | cash_entries | no legacy local ID | Add nullable local ID and unique store-scoped constraint in a new migration |
-| employee | employees | `employees.legacy_id` | Resolve/create by store + legacy_id |
+| client | clients | `clients.legacy_id` | Implemented: resolve/create by store + legacy_id; archive via `is_active` |
+| transaction | transactions | `transactions.legacy_tx_id` and idempotency_key | Implemented: resolve client_local_id within same store; idempotency key derives from operation UUID and local transaction ID is unique per store |
+| product | products | `products.local_id` | Implemented in migration 0005; resolve by store + local_id |
+| cash_entry | cash_entries | `cash_entries.local_id` | Implemented in migration 0005; append-only, resolve by store + local_id |
+| employee | employees | `employees.legacy_id` | Implemented: resolve/create by store + legacy_id |
 
 Existing rows with NULL legacy IDs remain valid. New sync-created rows must always have a stable local ID.
 
@@ -34,9 +34,10 @@ For each accepted operation, in one database transaction:
 2. Verify operation idempotency and expected version.
 3. Validate and normalize the entity payload.
 4. Resolve or mutate the relational domain row using both store_id and local_id.
-5. Write/update SyncRecord.
-6. Append SyncChange and SyncOperation receipt.
-7. Commit once.
+5. Append the audit row.
+6. Write/update SyncRecord.
+7. Append SyncChange and SyncOperation receipt.
+8. Commit once.
 
 If domain projection fails, none of the domain row, sync document, change event, or operation receipt may commit. A rejected operation must return a clear error and must not advance the cursor.
 
@@ -45,7 +46,7 @@ If domain projection fails, none of the domain row, sync document, change event,
 ### Client
 - Name, phone, address, folder, due date, supplier classification, and note map to Client.
 - Opening balances are separate rows by currency (UZS and USD); never sum unlike currencies.
-- Opening balances are import/opening facts, not mutable profile fields. Create them only once per client/currency. A later client profile update must not rewrite an existing opening balance.
+- Opening balances are import/opening facts, not mutable profile fields. The projection creates them once per client/currency; a repeated identical value is accepted, while a changed value is rejected.
 - A client delete is a soft archive only when no financial history would be hidden. Do not hard-delete a client referenced by transactions or opening balances.
 
 ### Transaction
@@ -58,12 +59,12 @@ If domain projection fails, none of the domain row, sync document, change event,
 ### Product
 - Preserve name, barcode, unit, quantity, cost price, sale price, currency, supplier, and active status.
 - Product delete is a soft archive; do not physically delete historical inventory rows.
-- Stable local ID is required before projection can be implemented safely.
+- Stable local ID is required; the nullable column and tenant-scoped unique constraint are present in migration 0005.
 
 ### Cash entry
 - Cash entries are append-only. No update or delete operation is permitted.
 - Preserve amount, currency, direction, category, payment type, occurred_at, note, and creator label.
-- Stable local ID is required to prevent duplicate cash movements on retries.
+- Stable local ID is required to prevent duplicate cash movements on retries; a repeated local ID is rejected as a conflict.
 
 ### Employee
 - Preserve legacy ID, name, phone, role label, salary type, and active status.
@@ -101,9 +102,7 @@ Financial records (`transaction`, `cash_entry`) cannot be deleted or updated. Fo
 
 ## 8. Release gates
 
-1. Add product/cash local identity columns with a new Alembic migration.
-2. Implement projection helpers and integrate them inside the push transaction.
-3. Add tests above using isolated test database fixtures.
-4. Run backend CI and APK CI on the same feature-branch commit.
-5. Only then implement Android outbox enqueue hooks and WorkManager.
-6. Keep V24 local data and PythonAnywhere subscription sync untouched until an owner-approved migration rehearsal passes.
+1. Run isolated async database integration tests for every projected entity, tenant isolation, operation replay, client dependency ordering, and rollback atomicity.
+2. Run backend CI and APK CI on the same feature-branch commit; the current projection commits do not yet have reported workflow runs.
+3. Implement Android outbox enqueue hooks and WorkManager only after the integration tests pass.
+4. Keep V24 local data and PythonAnywhere subscription sync untouched until an owner-approved migration rehearsal passes.
