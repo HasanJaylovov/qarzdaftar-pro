@@ -120,3 +120,16 @@ The feature branch now contains an initial tenant-scoped sync transport layer:
 - Writes are serialized per store so the monotonically increasing pull sequence cannot skip an earlier uncommitted change.
 
 **Important limitation:** this first transport layer stores versioned sync documents in dedicated sync tables. It does not yet project those documents into the relational clients, transactions, products, cash, or employee tables used by the existing web dashboard and REST endpoints. It is therefore an API foundation, not a completed production ledger synchronization release. Android must not enable automatic migration or background ledger sync until the domain projection, field mapping, currency validation, and end-to-end tests are completed.
+
+
+## 10. Android database migration status
+
+The Android feature branch now bumps the SQLiteOpenHelper schema version from 5 to 6 and creates only additive metadata tables:
+
+- `sync_outbox`: durable pending-operation queue with stable operation UUIDs, expected versions, retry metadata, and error state.
+- `sync_entity_map`: maps unchanged V24 local IDs to server entity IDs and server versions.
+- `sync_metadata`: stores sync cursor/device metadata.
+
+These tables are created with `CREATE TABLE IF NOT EXISTS` inside the existing schema creation path. The existing `users`, `clients`, `transactions`, `products`, `kassa`, and `employees` tables are not dropped, renamed, rewritten, or re-keyed.
+
+**Not enabled yet:** no existing V24 write path inserts into `sync_outbox`; no worker sends ledger data; no V25 endpoint is called by the Android app. This is deliberate until server-side relational projection and a real V24 field-by-field migration mapping are complete. The database schema change must pass a debug APK build and a migration rehearsal against a disposable copy before release.
