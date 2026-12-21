@@ -164,5 +164,18 @@ A follow-up pass added outbox capture to additional V24 helper methods:
 - The legacy direct transaction insert helper enqueues the transaction.
 - The legacy direct cash insert helper enqueues the cash entry.
 
-The capture is still incomplete. The older destructive history-reset and registry-delete paths intentionally have no V25 mapping: the V25 ledger is append-only and cannot safely mirror local hard deletion. Status changes and balance adjustments in older flows also need an explicit event/reversal contract before they can be synced. Product edits/stock changes and employee edits/deletes still need coverage. In addition, the business-row write and outbox insert are not yet wrapped in one SQLite transaction across all legacy paths. Background upload remains disabled.
+The capture is still incomplete. The older destructive history-reset and registry-delete paths intentionally have no V25 mapping: the V25 ledger is append-only and cannot safely mirror local hard deletion. Status changes and balance adjustments in older flows also need an explicit event/reversal contract before they can be synced. Product edits/stock changes and employee edits/deletes still need coverage. Core database-helper paths (client upsert, debt/payment insert, combined client+transaction+payment-cash flow, client profile update, legacy client/transaction/cash insert helpers, product add, cash add, and employee add) now wrap their business-row mutation and outbox insert in a SQLite transaction. Older destructive/reset and bulk-edit flows remain outside this guarantee and are not safe to sync. Background upload remains disabled.
+## 14. Android outbox state API
 
+The local database helper now exposes queue operations for a future worker:
+
+- Read a bounded batch of due pending operations in creation order.
+- Count pending operations.
+- Persist retry attempt count, next-attempt timestamp, and a bounded error message.
+- Mark an operation as conflict for user-visible resolution rather than silently dropping it.
+- Acknowledge accepted/already-applied operations and persist the returned server version in sync_entity_map in one SQLite transaction.
+- Read and persist the opaque pull cursor in sync_metadata.
+
+The backend push response currently returns operation_id, status, entity_type, local_id, version, and error; it does not return a server entity ID. The local acknowledgement API therefore records the version and leaves server_entity_id null. The future worker must map only accepted and already_applied to acknowledgement, conflict to the conflict state, and transient HTTP/network failures to retry. It must preserve per-operation results from partial batches.
+
+**Still not implemented:** network client, token storage/login, device registration, WorkManager scheduling, pull reconciliation, or UI for conflicts/pending counts. Do not enable automatic sync yet.
