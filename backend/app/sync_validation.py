@@ -37,8 +37,7 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
     elif entity_type == "cash_entry":
         _currency(payload)
         _decimal(payload.get("amount"), "cash amount", allow_zero=False)
-        if payload.get("direction") not in {"in", "out", "income", "expense"}:
-            raise ValueError("Cash direction must be in, out, income, or expense")
+        _required_text(payload, "direction")  # localized values such as kirim/chiqim are valid
     elif entity_type == "employee":
         _required_text(payload, "name")
         _required_text(payload, "role")
