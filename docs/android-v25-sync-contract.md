@@ -111,8 +111,9 @@ The feature branch now contains an initial tenant-scoped sync transport layer:
 
 - POST /api/v1/sync/devices registers an installation UUID for the authenticated user and store.
 - POST /api/v1/sync/push accepts up to 100 operations, with stable operation UUIDs, entity allowlisting, expected-version checks, and per-operation results.
-- GET /api/v1/sync/pull uses an opaque Base64URL cursor, bounded pages, and tombstones.
-- Device revocation is enforced by refusing further pushes from revoked devices.
+- GET /api/v1/sync/pull requires the registered device_id and uses an opaque Base64URL cursor, bounded pages, and tombstones.
+- Device revocation is enforced for both push and pull requests.
+- Each operation payload is capped at 64 KiB. Cashiers can sync only payment transactions and cash entries; employee sync writes are disabled until fine-grained permissions are enforced. Financial transaction and cash-entry records are append-only.
 - Operation receipts are stored with a canonical request hash. Reusing an operation UUID with a changed payload returns a conflict.
 - Writes are serialized per store so the monotonically increasing pull sequence cannot skip an earlier uncommitted change.
 
