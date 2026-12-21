@@ -19,11 +19,14 @@ from app.models import (
     Product,
     Store,
     SyncChange,
+    SyncDevice,
     SyncOperation,
     SyncRecord,
     User,
 )
 from app.sync_projection import project_sync_operation
+from app.routers.sync import PushRequest, SyncOperationInput, push_changes
+from app.tenancy import TenantContext
 
 
 DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -281,3 +284,80 @@ async def test_new_operation_id_cannot_duplicate_transaction_local_identity(db_s
     assert await session.scalar(
         select(func.count()).select_from(FinancialTransaction)
     ) == 1
+
+
+
+@pytest.mark.asyncio
+async def test_push_replay_changed_payload_and_stale_version_are_safe(db_session):
+    session, store, user = db_session
+    device_id = uuid4()
+    session.add(SyncDevice(
+        store_id=store.id, device_id=device_id, user_id=user.id,
+        app_version="25.0", device_name="CI test device",
+    ))
+    await session.commit()
+    ctx = TenantContext(
+        user_id=user.id, store_id=store.id, role="owner", permissions="{}",
+    )
+    operation_id = uuid4()
+    operation = SyncOperationInput(
+        operation_id=operation_id, entity_type="client", local_id="route-client",
+        action="upsert", expected_version=0, payload={"name": "Route Client"},
+    )
+    request = PushRequest(device_id=device_id, operations=[operation])
+
+    first = await push_changes(request, ctx, session)
+    assert first.results[0].status == "accepted"
+    assert first.results[0].version == 1
+
+    replay = await push_changes(request, ctx, session)
+    assert replay.results[0].status == "already_applied"
+
+    changed = SyncOperationInput(
+        operation_id=operation_id, entity_type="client", local_id="route-client",
+        action="upsert", expected_version=0, payload={"name": "Changed Payload"},
+    )
+    changed_result = await push_changes(
+        PushRequest(device_id=device_id, operations=[changed]), ctx, session,
+    )
+    assert changed_result.results[0].status == "conflict"
+
+    stale = SyncOperationInput(
+        operation_id=uuid4(), entity_type="client", local_id="route-client",
+        action="upsert", expected_version=0, payload={"name": "Stale Update"},
+    )
+    stale_result = await push_changes(
+        PushRequest(device_id=device_id, operations=[stale]), ctx, session,
+    )
+    assert stale_result.results[0].status == "conflict"
+    assert await session.scalar(select(func.count()).select_from(Client)) == 1
+    assert await session.scalar(select(func.count()).select_from(SyncOperation)) == 1
+
+
+@pytest.mark.asyncio
+async def test_cashier_cannot_push_debt_transaction(db_session):
+    session, store, user = db_session
+    device_id = uuid4()
+    session.add(SyncDevice(
+        store_id=store.id, device_id=device_id, user_id=user.id,
+        app_version="25.0", device_name="Cashier device",
+    ))
+    await session.commit()
+    ctx = TenantContext(
+        user_id=user.id, store_id=store.id, role="cashier", permissions="{}",
+    )
+    operation = SyncOperationInput(
+        operation_id=uuid4(), entity_type="transaction", local_id="cashier-debt",
+        action="upsert", expected_version=0,
+        payload={
+            "client_local_id": "missing-client", "kind": "debt",
+            "amount": "1000", "currency": "UZS",
+        },
+    )
+    response = await push_changes(
+        PushRequest(device_id=device_id, operations=[operation]), ctx, session,
+    )
+    assert response.results[0].status == "rejected"
+    assert await session.scalar(
+        select(func.count()).select_from(FinancialTransaction)
+    ) == 0
