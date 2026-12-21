@@ -14,8 +14,13 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
         raise ValueError("Payload must be a JSON object")
 
     if entity_type == "client":
-        if not isinstance(payload.get("name"), str) or not payload["name"].strip():
-            raise ValueError("Client payload requires a non-empty name")
+        if not isinstance(payload.get("name"), str) or not payload["name"].strip() or len(payload["name"]) > 160:
+            raise ValueError("Client name must contain 1 to 160 characters")
+        _optional_text(payload, "phone", max_length=24)
+        _optional_text(payload, "address", max_length=2000)
+        _optional_text(payload, "folder", max_length=120)
+        _optional_text(payload, "due_date", max_length=40)
+        _optional_text(payload, "note", max_length=2000)
         balances = payload.get("opening_balances", {})
         if not isinstance(balances, dict):
             raise ValueError("opening_balances must be an object")
@@ -39,18 +44,22 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
         _decimal(payload.get("cost_price", 0), "product cost_price", allow_zero=True)
         _optional_text(payload, "barcode", max_length=100)
         _optional_text(payload, "supplier", max_length=160)
+        _optional_text(payload, "unit", max_length=24)
     elif entity_type == "cash_entry":
         _currency(payload)
         _decimal(payload.get("amount"), "cash amount", allow_zero=False)
         if payload.get("direction") not in {"in", "out"}:
             raise ValueError("cash direction must be in or out")
+        _required_text(payload, "category")
         _optional_text(payload, "note", max_length=2000)
         _optional_text(payload, "payment_type", max_length=80)
+        _optional_text(payload, "creator_label", max_length=160)
     elif entity_type == "employee":
         _required_text(payload, "name")
         _required_text(payload, "role")
         _optional_text(payload, "phone", max_length=24)
         _optional_text(payload, "salary_type", max_length=80)
+        _optional_text(payload, "legacy_id", max_length=80)
     else:
         raise ValueError("Unsupported entity type")
 
