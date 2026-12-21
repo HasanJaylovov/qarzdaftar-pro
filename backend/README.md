@@ -35,7 +35,7 @@ The application does not create tables at startup. Migrations are versioned and 
 - `GET /api/v1/cash/summary`, `GET /api/v1/cash/entries`, `POST /api/v1/cash/entries`.
 - `GET /api/v1/reports/summary`.
 
-Debt/payment requests require an `Idempotency-Key` header. Cash and stock changes are audit logged.
+Debt/payment requests require an `Idempotency-Key` header. Cash and stock changes are audit logged. The report summary calculates totals from the transaction ledger, not client-supplied balances.
 
 ## Security notes
 
@@ -43,7 +43,7 @@ Debt/payment requests require an `Idempotency-Key` header. Cash and stock change
 - Never commit real secrets or a populated `.env`.
 - Tenant context comes from the verified token and active membership; handlers scope data by `TenantContext.store_id`.
 - Only the owner can create or block employee memberships. Managers can view memberships but cannot grant elevated roles.
-- Fine-grained permission JSON is stored but not yet enforced by endpoint guards.
+- Fine-grained permission JSON is stored but not yet enforced by endpoint guards. Refresh-token rotation, password-reset flow, rate limits, and sync conflict resolution remain to be implemented.
 - No production database, Render service, or deployment is configured by this scaffold.
 
 ## Tests

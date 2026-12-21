@@ -1,7 +1,7 @@
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
@@ -28,8 +28,14 @@ class ProductRead(BaseModel):
     is_active: bool
 
 class StockAdjustment(BaseModel):
-    delta: Decimal = Field(ne=0, max_digits=18, decimal_places=3)
+    delta: Decimal = Field(max_digits=18, decimal_places=3)
     reason: str = Field(min_length=2, max_length=160)
+
+    @model_validator(mode="after")
+    def delta_must_not_be_zero(self):
+        if self.delta == 0:
+            raise ValueError("delta must not be zero")
+        return self
 
 @router.get("", response_model=list[ProductRead])
 async def list_products(ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
@@ -53,7 +59,8 @@ async def adjust_stock(product_id: UUID, payload: StockAdjustment, ctx: TenantCo
     if new_quantity < 0:
         raise HTTPException(status_code=409, detail="Stock quantity cannot become negative")
     product.quantity = new_quantity
-    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action="inventory.adjust", entity_type="product", entity_id=str(product.id), details='{"reason":"' + payload.reason.replace('"', "'") + '","delta":"' + str(payload.delta) + '"}'))
+    import json
+    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action="inventory.adjust", entity_type="product", entity_id=str(product.id), details=json.dumps({"reason": payload.reason, "delta": str(payload.delta)})))
     await db.commit()
     await db.refresh(product)
     return product

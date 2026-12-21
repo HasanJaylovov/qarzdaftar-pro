@@ -1,6 +1,7 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, status
+import json
+from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,7 +47,7 @@ async def create_cash_entry(payload: CashEntryCreate, ctx: TenantContext = Depen
     entry_id = uuid4()
     entry = CashEntry(id=entry_id, store_id=ctx.store_id, amount=payload.amount, direction=payload.direction, category=payload.category.strip(), note=payload.note, created_by=ctx.user_id)
     db.add(entry)
-    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"cash.{payload.direction}", entity_type="cash_entry", entity_id=str(entry_id), details='{"category":"' + payload.category.replace('"', "'") + '"}'))
+    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"cash.{payload.direction}", entity_type="cash_entry", entity_id=str(entry_id), details=json.dumps({"category": payload.category})))
     await db.commit()
     await db.refresh(entry)
     return entry
