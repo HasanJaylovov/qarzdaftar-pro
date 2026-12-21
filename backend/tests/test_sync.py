@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 from pydantic import ValidationError
 
@@ -6,6 +8,7 @@ from app.routers.sync import (
     _decode_cursor,
     _encode_cursor,
     _request_hash,
+    _visible_to_role,
 )
 
 
@@ -53,3 +56,18 @@ def test_sync_operation_rejects_oversized_payload():
             expected_version=0,
             payload={"notes": "x" * 66000},
         )
+
+
+
+def test_cashier_pull_hides_debt_transactions():
+    debt = SimpleNamespace(entity_type="transaction", payload={"kind": "debt"})
+    payment = SimpleNamespace(entity_type="transaction", payload={"kind": "payment"})
+    cash = SimpleNamespace(entity_type="cash_entry", payload={"amount": "100"})
+    assert not _visible_to_role("cashier", debt)
+    assert _visible_to_role("cashier", payment)
+    assert _visible_to_role("cashier", cash)
+
+
+def test_employee_has_no_sync_pull_visibility():
+    change = SimpleNamespace(entity_type="client", payload={"name": "Ali"})
+    assert not _visible_to_role("employee", change)
