@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import AuditLog, Client, FinancialTransaction
+from app.models import AuditLog, Client, FinancialTransaction, Store
 from app.tenancy import TenantContext, has_permission, require_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/transactions", tags=["transactions"])
 class TransactionCreate(BaseModel):
     client_id: UUID
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
-    currency: str = Field(default="UZS", pattern="^(UZS|USD)$")
+    currency: str | None = Field(default=None, pattern="^(UZS|USD)$")
     kind: str = Field(pattern="^(debt|payment)$")
     note: str | None = None
 
@@ -28,7 +28,7 @@ class TransactionRead(BaseModel):
     note: str | None
 
 def _same_operation(existing: FinancialTransaction, payload: TransactionCreate) -> bool:
-    return existing.client_id == payload.client_id and existing.amount == payload.amount and existing.currency == payload.currency and existing.kind == payload.kind
+    return existing.client_id == payload.client_id and existing.amount == payload.amount and existing.currency == (payload.currency or existing.currency) and existing.kind == payload.kind
 
 async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: TenantContext, db: AsyncSession):
     if not idempotency_key or len(idempotency_key) > 100:
@@ -41,8 +41,10 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
     client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id))
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
+    store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
+    currency = payload.currency or (store.currency if store else "UZS")
     entry_id = uuid4()
-    entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, currency=payload.currency, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
+    entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, currency=currency, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
     db.add(entry)
     db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry_id), details='{"source":"api"}'))
     try:
