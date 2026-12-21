@@ -133,3 +133,10 @@ The Android feature branch now bumps the SQLiteOpenHelper schema version from 5 
 These tables are created with `CREATE TABLE IF NOT EXISTS` inside the existing schema creation path. The existing `users`, `clients`, `transactions`, `products`, `kassa`, and `employees` tables are not dropped, renamed, rewritten, or re-keyed.
 
 **Not enabled yet:** no existing V24 write path inserts into `sync_outbox`; no worker sends ledger data; no V25 endpoint is called by the Android app. This is deliberate until server-side relational projection and a real V24 field-by-field migration mapping are complete. The database schema change must pass a debug APK build and a migration rehearsal against a disposable copy before release.
+
+
+## 11. Sync payload validation hardening
+
+The backend now rejects transaction kinds other than `debt` and `payment`, and cash directions other than canonical `in` and `out`. Android/localized labels must be converted to these canonical values before enqueueing an operation. Financial amounts and prices are validated against two decimal places and the Numeric(18,2) range; product quantity permits three decimal places to match Numeric(18,3). Currency is restricted to UZS and USD. Optional note, due-date, barcode, supplier, phone, and salary-type fields are length-checked.
+
+Automated tests cover invalid transaction kinds, invalid cash directions, money precision, and product quantity precision. This hardening validates payload shape only; it does not complete relational projection or prove end-to-end sync correctness.
