@@ -31,7 +31,7 @@ class CashSummary(BaseModel):
     balance: Decimal
 
 @router.get("/summary", response_model=CashSummary)
-async def cash_summary(ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+async def cash_summary(ctx: TenantContext = Depends(require_roles("owner", "manager", "cashier")), db: AsyncSession = Depends(get_db)):
     incoming = await db.scalar(select(func.coalesce(func.sum(CashEntry.amount), 0)).where(CashEntry.store_id == ctx.store_id, CashEntry.direction == "in"))
     outgoing = await db.scalar(select(func.coalesce(func.sum(CashEntry.amount), 0)).where(CashEntry.store_id == ctx.store_id, CashEntry.direction == "out"))
     total_in, total_out = Decimal(incoming), Decimal(outgoing)

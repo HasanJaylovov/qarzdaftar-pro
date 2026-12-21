@@ -5,6 +5,7 @@ type Session = AuthResult;
 type AuthMode = "login" | "register";
 const canManage = (role: string) => role === "owner" || role === "manager";
 const canTakePayments = (role: string) => canManage(role) || role === "cashier";
+const canUseCash = (role: string) => canTakePayments(role);
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(() => {
@@ -36,7 +37,7 @@ export default function App() {
   async function loadDashboard(current: Session) {
     const [c, k] = await Promise.all([
       api.clients(current.access_token),
-      api.cash(current.access_token),
+      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),
     ]);
     setClients(c); setCash(k);
     if (canManage(current.role)) setSummary(await api.summary(current.access_token));
@@ -138,7 +139,7 @@ export default function App() {
     {error && <p className="error banner">{error}</p>}{notice && <p className="notice">{notice}</p>}
     <section className="metric-grid">
       {canManage(session.role) && <><Metric label="Mijozlar" value={String(summary?.clients_count ?? "—")} detail="Jami mijozlar" /><Metric label="Jami qarz" value={money(summary?.total_debt ?? 0)} detail="Ledger bo‘yicha" /><Metric label="To‘langan" value={money(summary?.total_payments ?? 0)} detail="Qabul qilingan to‘lovlar" /><Metric label="Qoldiq qarz" value={money(summary?.outstanding_balance ?? 0)} detail="Qarz minus to‘lov" /></>}
-      <Metric label="Kassa qoldig‘i" value={money(cash?.balance ?? 0)} detail="Kirim minus chiqim" />
+      {canUseCash(session.role) && <Metric label="Kassa qoldig‘i" value={money(cash?.balance ?? 0)} detail="Kirim minus chiqim" />}
     </section>
     <section className="content-grid">
       <div className="panel">
