@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import Store, SyncChange, SyncDevice, SyncOperation, SyncRecord
+from app.sync_projection import project_sync_operation
 from app.sync_validation import validate_sync_payload
 from app.tenancy import TenantContext, has_permission, require_roles, require_tenant
 
@@ -341,6 +342,26 @@ async def push_changes(
                 entity_type=operation.entity_type, local_id=operation.local_id,
                 version=current_version,
                 error="Version mismatch; pull the latest record before retrying",
+            ))
+            continue
+
+        try:
+            await project_sync_operation(
+                db,
+                store_id=ctx.store_id,
+                actor_user_id=ctx.user_id,
+                operation_id=operation.operation_id,
+                entity_type=operation.entity_type,
+                local_id=operation.local_id,
+                action=operation.action,
+                payload=operation.payload,
+            )
+        except (ValueError, KeyError) as exc:
+            await db.rollback()
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error=str(exc),
             ))
             continue
 
