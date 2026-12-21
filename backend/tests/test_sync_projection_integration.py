@@ -46,6 +46,7 @@ async def db_session():
         )
         session.add_all([store, user])
         await session.flush()
+        await session.commit()
         yield session, store, user
         await session.rollback()
     async with engine.begin() as connection:
