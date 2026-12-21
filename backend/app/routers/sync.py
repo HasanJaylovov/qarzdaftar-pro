@@ -6,7 +6,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,6 +40,13 @@ class SyncOperationInput(BaseModel):
     action: Literal["upsert", "delete"]
     expected_version: int = Field(ge=0)
     payload: dict = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_payload_size(self):
+        encoded = json.dumps(self.payload, ensure_ascii=False, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > 65536:
+            raise ValueError("Sync payload must not exceed 64 KiB")
+        return self
 
 
 class PushRequest(BaseModel):
@@ -156,6 +163,34 @@ async def push_changes(
 
     results: list[OperationResult] = []
     for operation in payload.operations:
+        if ctx.role == "employee":
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Sync write access is not enabled for the employee role",
+            ))
+            continue
+        if ctx.role == "cashier" and operation.entity_type not in {"transaction", "cash_entry"}:
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Cashier role cannot sync this entity type",
+            ))
+            continue
+        if ctx.role == "cashier" and operation.entity_type == "transaction" and operation.payload.get("kind") != "payment":
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Cashier role may only sync payment transactions",
+            ))
+            continue
+        if operation.entity_type in {"transaction", "cash_entry"} and (operation.action != "upsert" or operation.expected_version != 0):
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Financial records are append-only and cannot be updated or deleted",
+            ))
+            continue
         if operation.entity_type not in _ALLOWED_ENTITIES:
             results.append(OperationResult(
                 operation_id=operation.operation_id, status="rejected",
@@ -269,17 +304,31 @@ async def push_changes(
 
 @router.get("/pull", response_model=PullResponse)
 async def pull_changes(
+    device_id: UUID,
     cursor: str = Query(default=""),
     limit: int = Query(default=100, ge=1, le=500),
     ctx: TenantContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ):
+    device = await db.scalar(select(SyncDevice).where(
+        SyncDevice.store_id == ctx.store_id,
+        SyncDevice.device_id == device_id,
+        SyncDevice.user_id == ctx.user_id,
+        SyncDevice.is_revoked.is_(False),
+    ))
+    if device is None:
+        raise HTTPException(status_code=403, detail="Register this device before syncing")
+    device.last_seen_at = datetime.now(timezone.utc)
+    await db.commit()
+
     sequence = _decode_cursor(cursor)
+    query = select(SyncChange).where(SyncChange.store_id == ctx.store_id, SyncChange.id > sequence)
+    if ctx.role == "cashier":
+        query = query.where(SyncChange.entity_type.in_(["transaction", "cash_entry"]))
+    elif ctx.role == "employee":
+        query = query.where(SyncChange.entity_type == "__no_sync_access__")
     rows = await db.scalars(
-        select(SyncChange)
-        .where(SyncChange.store_id == ctx.store_id, SyncChange.id > sequence)
-        .order_by(SyncChange.id.asc())
-        .limit(limit + 1)
+        query.order_by(SyncChange.id.asc()).limit(limit + 1)
     )
     items = list(rows.all())
     has_more = len(items) > limit
