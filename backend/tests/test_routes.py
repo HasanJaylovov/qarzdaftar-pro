@@ -14,5 +14,8 @@ def test_core_api_routes_are_registered():
         "/api/v1/cash/entries",
         "/api/v1/cash/summary",
         "/api/v1/reports/summary",
+        "/api/v1/sync/devices",
+        "/api/v1/sync/push",
+        "/api/v1/sync/pull",
     }
     assert expected.issubset(paths)
