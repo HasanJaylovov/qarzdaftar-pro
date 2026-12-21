@@ -74,3 +74,36 @@ def test_delete_requires_empty_payload():
     validate_sync_payload("client", "delete", {})
     with pytest.raises(ValueError, match="empty payload"):
         validate_sync_payload("client", "delete", {"name": "Ali"})
+
+
+def test_client_rejects_oversized_name_and_phone():
+    with pytest.raises(ValueError, match="Client name"):
+        validate_sync_payload("client", "upsert", {"name": "A" * 161})
+    with pytest.raises(ValueError, match="phone"):
+        validate_sync_payload("client", "upsert", {"name": "Ali", "phone": "1" * 25})
+
+
+def test_client_accepts_v24_profile_fields():
+    validate_sync_payload("client", "upsert", {
+        "name": "Ali", "phone": "+998901234567", "address": "Bukhara",
+        "folder": "Doimiy", "due_date": "2027-01-01", "opening_balances": {"UZS": "1000"},
+    })
+
+
+def test_cash_requires_category_and_validates_creator_label():
+    with pytest.raises(ValueError, match="category is required"):
+        validate_sync_payload("cash_entry", "upsert", {
+            "amount": "100", "currency": "UZS", "direction": "in",
+        })
+    with pytest.raises(ValueError, match="creator_label"):
+        validate_sync_payload("cash_entry", "upsert", {
+            "amount": "100", "currency": "UZS", "direction": "in",
+            "category": "Savdo", "creator_label": "x" * 161,
+        })
+
+
+def test_product_unit_length_is_bounded():
+    with pytest.raises(ValueError, match="unit"):
+        validate_sync_payload("product", "upsert", {
+            "name": "Olma", "currency": "UZS", "unit": "x" * 25,
+        })
