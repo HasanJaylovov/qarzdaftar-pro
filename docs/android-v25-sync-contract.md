@@ -179,3 +179,28 @@ The local database helper now exposes queue operations for a future worker:
 The backend push response currently returns operation_id, status, entity_type, local_id, version, and error; it does not return a server entity ID. The local acknowledgement API therefore records the version and leaves server_entity_id null. The future worker must map only accepted and already_applied to acknowledgement, conflict to the conflict state, and transient HTTP/network failures to retry. It must preserve per-operation results from partial batches.
 
 **Still not implemented:** network client, token storage/login, device registration, WorkManager scheduling, pull reconciliation, or UI for conflicts/pending counts. Do not enable automatic sync yet.
+
+
+## 15. Device authorization regression coverage
+
+The PostgreSQL integration suite now also verifies the device authorization boundary:
+
+- A revoked installation cannot push operations.
+- A revoked installation cannot pull changes.
+- A device registered to a different user in the same store cannot be used by the current authenticated user for either push or pull.
+- These checks are enforced server-side using the authenticated user, tenant store, device UUID, and revocation state; the Android client cannot override those identities in the request.
+
+The tests run against the disposable PostgreSQL service in GitHub Actions. They do not connect to or modify a hosted database.
+
+## 16. Current Android integration gate
+
+The next Android phase must be implemented in this order:
+
+1. Add a dedicated V25 session store for the access token, selected store ID, and stable random installation UUID. Keep credentials out of the V24 SQLite ledger and never log tokens.
+2. Add an explicit V25 sign-in/store-selection screen. Do not silently reuse V24 local PIN/password data as a server credential.
+3. Register the installation through `POST /api/v1/sync/devices` after successful V25 authentication.
+4. Implement a WorkManager sender that reads bounded outbox batches, sends `POST /api/v1/sync/push`, and acknowledges only `accepted` and `already_applied`. Mark `conflict` and `rejected` for user review; retry only transient transport/server errors.
+5. Implement pull reconciliation separately. The server's pull change object contains sequence, entity_type, local_id, version, payload, and is_deleted; it does not return a separate server entity ID. Do not invent one in the client map.
+6. Keep the worker disabled until sign-in, device registration, push response handling, pull reconciliation, token expiry, and offline/retry tests pass.
+
+**Release status:** Backend sync endpoints and relational projection are implemented and covered by the backend CI suite. Android outbox capture and state helpers exist, but V25 sign-in, token persistence, device registration UI, WorkManager transport, and pull reconciliation are not yet integrated. The successful Debug APK build verifies compilation only; it is not evidence of on-device sync correctness.
