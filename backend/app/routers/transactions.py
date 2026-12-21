@@ -1,7 +1,7 @@
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,26 +18,31 @@ class TransactionCreate(BaseModel):
     note: str | None = None
 
 class TransactionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
     id: UUID
     client_id: UUID
     amount: Decimal
     kind: str
     note: str | None
 
+def _same_operation(existing: FinancialTransaction, payload: TransactionCreate) -> bool:
+    return existing.client_id == payload.client_id and existing.amount == payload.amount and existing.kind == payload.kind
+
 async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: TenantContext, db: AsyncSession):
     if not idempotency_key or len(idempotency_key) > 100:
         raise HTTPException(status_code=400, detail="A valid Idempotency-Key header is required")
     existing = await db.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id, FinancialTransaction.idempotency_key == idempotency_key))
     if existing:
-        if existing.client_id != payload.client_id or existing.amount != payload.amount or existing.kind != payload.kind:
+        if not _same_operation(existing, payload):
             raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
         return existing
     client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id))
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
-    entry = FinancialTransaction(store_id=ctx.store_id, client_id=client.id, amount=payload.amount, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
+    entry_id = uuid4()
+    entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
     db.add(entry)
-    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry.id), details='{"source":"api"}'))
+    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry_id), details='{"source":"api"}'))
     try:
         await db.commit()
         await db.refresh(entry)
@@ -45,6 +50,8 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
         await db.rollback()
         existing = await db.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id, FinancialTransaction.idempotency_key == idempotency_key))
         if existing is not None:
+            if not _same_operation(existing, payload):
+                raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
             return existing
         raise HTTPException(status_code=409, detail="Transaction could not be recorded")
     return entry
