@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import AuditLog, Client, FinancialTransaction
-from app.tenancy import TenantContext, require_permission, require_roles, require_tenant
+from app.tenancy import TenantContext, has_permission, require_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
@@ -70,7 +70,17 @@ async def create_payment(payload: TransactionCreate, idempotency_key: str = Head
 
 @router.get("", response_model=list[TransactionRead])
 async def list_transactions(client_id: UUID | None = None, ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+    can_view_debts = has_permission(ctx, "view_debts", default_roles=("manager",))
+    can_view_payments = has_permission(ctx, "view_payments", default_roles=("manager", "cashier"))
+    if not can_view_debts and not can_view_payments:
+        raise HTTPException(status_code=403, detail="Missing permission to view transactions")
     query = select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id)
+    allowed_kinds = []
+    if can_view_debts:
+        allowed_kinds.append("debt")
+    if can_view_payments:
+        allowed_kinds.append("payment")
+    query = query.where(FinancialTransaction.kind.in_(allowed_kinds))
     if client_id is not None:
         query = query.where(FinancialTransaction.client_id == client_id)
     result = await db.scalars(query.order_by(FinancialTransaction.created_at.desc()).limit(500))
