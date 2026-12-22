@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import AuditLog, Client, FinancialTransaction
+from app.models import AuditLog, Client, ClientOpeningBalance, FinancialTransaction
 from app.tenancy import TenantContext, has_permission, require_permission
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -53,7 +53,25 @@ async def _client_rows(db: AsyncSession, store_id: UUID, *, active: bool):
 async def _balances(db: AsyncSession, store_id: UUID, client_ids: list[UUID]):
     if not client_ids:
         return {}
-    result = await db.execute(
+    totals: dict[UUID, dict[str, dict[str, Decimal]]] = {}
+
+    opening_rows = await db.execute(
+        select(
+            ClientOpeningBalance.client_id,
+            ClientOpeningBalance.currency,
+            func.coalesce(func.sum(ClientOpeningBalance.amount), 0),
+        )
+        .where(
+            ClientOpeningBalance.store_id == store_id,
+            ClientOpeningBalance.client_id.in_(client_ids),
+        )
+        .group_by(ClientOpeningBalance.client_id, ClientOpeningBalance.currency)
+    )
+    for client_id, currency, amount in opening_rows.all():
+        bucket = totals.setdefault(client_id, {}).setdefault(currency, {"debt": Decimal("0"), "payments": Decimal("0")})
+        bucket["debt"] += Decimal(amount)
+
+    transaction_rows = await db.execute(
         select(
             FinancialTransaction.client_id,
             FinancialTransaction.currency,
@@ -66,17 +84,33 @@ async def _balances(db: AsyncSession, store_id: UUID, client_ids: list[UUID]):
         )
         .group_by(FinancialTransaction.client_id, FinancialTransaction.currency)
     )
-    balances = {}
-    for client_id, currency, debt, payments in result.all():
-        item = balances.setdefault(client_id, {"total_debt": Decimal("0"), "total_payments": Decimal("0"), "outstanding_balance": Decimal("0"), "currency_totals": []})
-        debt, payments = Decimal(debt), Decimal(payments)
-        item["currency_totals"].append({"currency": currency, "total_debt": debt, "total_payments": payments, "outstanding_balance": debt - payments})
-        # Legacy scalar fields are only a convenience; currency breakdown is authoritative.
-        item["total_debt"] += debt
-        item["total_payments"] += payments
-        item["outstanding_balance"] += debt - payments
-    return balances
+    for client_id, currency, debt, payments in transaction_rows.all():
+        bucket = totals.setdefault(client_id, {}).setdefault(currency, {"debt": Decimal("0"), "payments": Decimal("0")})
+        bucket["debt"] += Decimal(debt)
+        bucket["payments"] += Decimal(payments)
 
+    balances = {}
+    for client_id, currencies in totals.items():
+        currency_totals = []
+        total_debt = total_payments = outstanding = Decimal("0")
+        for currency, values in sorted(currencies.items()):
+            debt, payments = values["debt"], values["payments"]
+            currency_totals.append({
+                "currency": currency,
+                "total_debt": debt,
+                "total_payments": payments,
+                "outstanding_balance": debt - payments,
+            })
+            total_debt += debt
+            total_payments += payments
+            outstanding += debt - payments
+        balances[client_id] = {
+            "total_debt": total_debt,
+            "total_payments": total_payments,
+            "outstanding_balance": outstanding,
+            "currency_totals": currency_totals,
+        }
+    return balances
 
 def _serialize(client: Client, balance: dict | None, ctx: TenantContext):
     data = ClientRead.model_validate(client).model_dump()
