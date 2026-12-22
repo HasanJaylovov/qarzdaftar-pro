@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashSummary, Client, ClientTransaction, money, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashSummary, Client, ClientTransaction, currencyMoney, money, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -184,12 +184,12 @@ export default function App() {
         <div className="panel-heading"><div><p className="eyebrow">MIJOZLAR</p><h2>Mijozlar ro‘yxati</h2></div><span className="count">{clients.length}</span></div>
         {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
         <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-entry" key={client.id}>
-          <div className="client-row"><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div className="client-main"><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small><div className="client-balances"><span>Qarz: <b>{money(client.total_debt)}</b></span><span>To'lov: <b>{money(client.total_payments)}</b></span><span>Qoldiq: <b>{money(client.outstanding_balance)}</b></span></div></div></div>
+          <div className="client-row"><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div className="client-main"><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small><div className="client-balances">{client.currency_totals.length ? client.currency_totals.map(t=><span key={t.currency}>{t.currency} · Qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · To'lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · Qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>) : <span>Hozircha qarz yoki to'lov yo'q.</span>}</div></div></div>
           <div className="client-actions"><button className="mini-button" onClick={()=>toggleClientHistory(client.id)}>{selectedClient===client.id?"Tarixni yopish":"Tarix"}</button>{canManage(session.role) && <button className="mini-button danger" disabled={busy} onClick={()=>archiveClient(client)}>Arxivlash</button>}</div>
           {selectedClient===client.id && <div className="history-list">{clientHistory.length===0?<p className="empty">Operatsiyalar topilmadi.</p>:clientHistory.map(tx=><div className="history-row" key={tx.id}><span>{new Date(tx.created_at).toLocaleString("uz-UZ")}</span><b className={tx.kind==="debt"?"debt":"payment"}>{tx.kind==="debt"?"Qarz +":"To'lov −"} {money(tx.amount)} {tx.currency}</b></div>)}</div>}
         </div>)}</div>
         {canManage(session.role) && <div className="archive-panel"><button className="archive-toggle" onClick={()=>setShowArchived(!showArchived)}>🗃 O'chirilgan mijozlar ({archivedClients.length}) {showArchived?"▲":"▼"}</button>
-          {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {money(client.outstanding_balance)}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
+          {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {client.currency_totals.map(t=>currencyMoney(t.outstanding_balance,t.currency)).join(" / ") || "0 so‘m"}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
         </div>}
       </div>
       <div className="side-stack">
