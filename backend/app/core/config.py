@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     access_token_minutes: int = 15
     refresh_token_days: int = 30
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
+    legacy_admin_base_url: str = ""
+    legacy_admin_api_token: str = ""
+    legacy_admin_timeout_seconds: float = 8.0
 
     @field_validator("jwt_secret")
     @classmethod
@@ -22,6 +25,10 @@ class Settings(BaseSettings):
         if len(value) < 32:
             raise ValueError("JWT_SECRET must contain at least 32 characters")
         return value
+
+    @property
+    def legacy_admin_enabled(self) -> bool:
+        return bool(self.legacy_admin_base_url.strip() and self.legacy_admin_api_token.strip())
 
     @property
     def cors_origin_list(self) -> list[str]:
