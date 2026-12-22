@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feature/qarzfy-v25-online" ]
   workflow_dispatch:
 
 jobs:

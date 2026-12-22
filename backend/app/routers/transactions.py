@@ -1,0 +1,91 @@
+from decimal import Decimal
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.db import get_db
+from app.models import AuditLog, Client, FinancialTransaction, Store
+from app.tenancy import TenantContext, has_permission, require_permission, require_roles, require_tenant
+
+router = APIRouter(prefix="/transactions", tags=["transactions"])
+
+class TransactionCreate(BaseModel):
+    client_id: UUID
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    currency: str | None = Field(default=None, pattern="^(UZS|USD)$")
+    kind: str = Field(pattern="^(debt|payment)$")
+    note: str | None = None
+
+class TransactionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    client_id: UUID
+    amount: Decimal
+    currency: str
+    kind: str
+    note: str | None
+
+def _same_operation(existing: FinancialTransaction, payload: TransactionCreate) -> bool:
+    return existing.client_id == payload.client_id and existing.amount == payload.amount and existing.currency == (payload.currency or existing.currency) and existing.kind == payload.kind
+
+async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: TenantContext, db: AsyncSession):
+    if not idempotency_key or len(idempotency_key) > 100:
+        raise HTTPException(status_code=400, detail="A valid Idempotency-Key header is required")
+    existing = await db.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id, FinancialTransaction.idempotency_key == idempotency_key))
+    if existing:
+        if not _same_operation(existing, payload):
+            raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
+        return existing
+    client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id))
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
+    currency = payload.currency or (store.currency if store else "UZS")
+    entry_id = uuid4()
+    entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, currency=currency, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
+    db.add(entry)
+    db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry_id), details='{"source":"api"}'))
+    try:
+        await db.commit()
+        await db.refresh(entry)
+    except IntegrityError:
+        await db.rollback()
+        existing = await db.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id, FinancialTransaction.idempotency_key == idempotency_key))
+        if existing is not None:
+            if not _same_operation(existing, payload):
+                raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
+            return existing
+        raise HTTPException(status_code=409, detail="Transaction could not be recorded")
+    return entry
+
+@router.post("/debt", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
+async def create_debt(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_permission("create_debt", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
+    if payload.kind != "debt":
+        raise HTTPException(status_code=422, detail="kind must be debt")
+    return await _create_entry(payload, idempotency_key, ctx, db)
+
+@router.post("/payment", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
+async def create_payment(payload: TransactionCreate, idempotency_key: str = Header(alias="Idempotency-Key"), ctx: TenantContext = Depends(require_permission("accept_payment", default_roles=("manager", "cashier"))), db: AsyncSession = Depends(get_db)):
+    if payload.kind != "payment":
+        raise HTTPException(status_code=422, detail="kind must be payment")
+    return await _create_entry(payload, idempotency_key, ctx, db)
+
+@router.get("", response_model=list[TransactionRead])
+async def list_transactions(client_id: UUID | None = None, ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):
+    can_view_debts = has_permission(ctx, "view_debts", default_roles=("manager",))
+    can_view_payments = has_permission(ctx, "view_payments", default_roles=("manager", "cashier"))
+    if not can_view_debts and not can_view_payments:
+        raise HTTPException(status_code=403, detail="Missing permission to view transactions")
+    query = select(FinancialTransaction).where(FinancialTransaction.store_id == ctx.store_id)
+    allowed_kinds = []
+    if can_view_debts:
+        allowed_kinds.append("debt")
+    if can_view_payments:
+        allowed_kinds.append("payment")
+    query = query.where(FinancialTransaction.kind.in_(allowed_kinds))
+    if client_id is not None:
+        query = query.where(FinancialTransaction.client_id == client_id)
+    result = await db.scalars(query.order_by(FinancialTransaction.created_at.desc()).limit(500))
+    return result.all()

@@ -55,6 +55,17 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
+data class SyncOutboxOperation(
+    val operationId: String,
+    val entityType: String,
+    val localId: String,
+    val action: String,
+    val expectedVersion: Int,
+    val payloadJson: String,
+    val createdAt: Long,
+    val attemptCount: Int
+)
+
 data class ClientRec(
     val id: Int,
     val name: String,
@@ -111,7 +122,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 5) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 6) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -205,6 +216,44 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 salary_type TEXT
             )
         """.trimIndent())
+
+        // V25 sync metadata is additive: existing V24 business tables and IDs remain untouched.
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_outbox (
+                operation_id TEXT PRIMARY KEY,
+                entity_type TEXT NOT NULL,
+                entity_local_id TEXT NOT NULL,
+                operation_type TEXT NOT NULL,
+                expected_version INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                attempt_count INTEGER NOT NULL DEFAULT 0,
+                next_attempt_at INTEGER NOT NULL DEFAULT 0,
+                state TEXT NOT NULL DEFAULT 'pending',
+                last_error TEXT,
+                server_entity_id TEXT
+            )
+        """.trimIndent())
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_state_created ON sync_outbox(state, created_at)")
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_entity_map (
+                entity_type TEXT NOT NULL,
+                entity_local_id TEXT NOT NULL,
+                server_entity_id TEXT,
+                server_version INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (entity_type, entity_local_id)
+            )
+        """.trimIndent())
+
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """.trimIndent())
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -212,6 +261,188 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     fun nowStr(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+
+    private inline fun <T> inDatabaseTransaction(db: SQLiteDatabase, block: () -> T): T {
+        db.beginTransaction()
+        try {
+            val result = block()
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+
+    private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
+        if (localId.isBlank()) return
+
+        // Mutable records are coalesced while still pending; financial entries remain append-only.
+        if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
+            val pending = db.rawQuery(
+                "SELECT operation_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? AND operation_type = 'upsert' AND state = 'pending' ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC LIMIT 1",
+                arrayOf(entityType, localId)
+            )
+            val pendingId = if (pending.moveToFirst()) pending.getString(0) else null
+            pending.close()
+            if (pendingId != null) {
+                db.execSQL("UPDATE sync_outbox SET payload_json = ?, created_at = ? WHERE operation_id = ?",
+                    arrayOf(payload.toString(), System.currentTimeMillis().toString(), pendingId))
+                return
+            }
+        }
+
+        val versionCursor = db.rawQuery(
+            "SELECT server_version FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ?",
+            arrayOf(entityType, localId)
+        )
+        val expectedVersion = if (versionCursor.moveToFirst()) versionCursor.getInt(0) else 0
+        versionCursor.close()
+
+        val values = ContentValues().apply {
+            put("operation_id", UUID.randomUUID().toString())
+            put("entity_type", entityType)
+            put("entity_local_id", localId)
+            put("operation_type", action)
+            put("expected_version", expectedVersion)
+            put("payload_json", payload.toString())
+            put("created_at", System.currentTimeMillis().toString())
+            put("state", "pending")
+        }
+        db.insertOrThrow("sync_outbox", null, values)
+    }
+
+    private fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
+        val c = db.rawQuery("SELECT name, phone, address, folder, due_date, is_supplier FROM clients WHERE id = ?", arrayOf(clientId.toString()))
+        if (!c.moveToFirst()) { c.close(); return }
+        val payload = JSONObject()
+            .put("name", c.getString(0) ?: "")
+            .put("phone", c.getString(1) ?: "")
+            .put("address", c.getString(2) ?: "")
+            .put("folder", c.getString(3) ?: "Barchasi")
+            .put("due_date", c.getString(4) ?: "")
+            .put("is_supplier", c.getInt(5) == 1)
+            .put("opening_balances", JSONObject())
+        c.close()
+        enqueueSyncOperation(db, "client", clientId.toString(), payload)
+    }
+
+    private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String) {
+        val c = db.rawQuery("SELECT kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
+        if (!c.moveToFirst()) { c.close(); return }
+        val kind = c.getString(0) ?: "Chiqim"
+        val name = c.getString(1) ?: ""
+        val phone = c.getString(2) ?: ""
+        val supplier = c.getInt(9) == 1
+        val cc = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(name, if (supplier) "1" else "0"))
+        val clientId = if (cc.moveToFirst()) cc.getLong(0).toString() else ""
+        cc.close()
+        if (clientId.isBlank()) { c.close(); return }
+        val payload = JSONObject()
+            .put("client_local_id", clientId)
+            .put("kind", if (kind == "Chiqim") "debt" else "payment")
+            .put("amount", c.getLong(3))
+            .put("currency", c.getString(4) ?: "UZS")
+            .put("date", c.getString(5) ?: nowStr())
+            .put("due_date", c.getString(6) ?: "")
+            .put("note", c.getString(7) ?: "")
+            .put("status", c.getString(8) ?: "Faol")
+            .put("person_name", name)
+            .put("person_phone", phone)
+            .put("is_supplier", supplier)
+        c.close()
+        enqueueSyncOperation(db, "transaction", txId, payload)
+    }
+
+    fun getPendingSyncOperations(limit: Int = 50): List<SyncOutboxOperation> {
+        val safeLimit = limit.coerceIn(1, 100)
+        val now = System.currentTimeMillis()
+        val c = readableDatabase.rawQuery(
+            "SELECT operation_id, entity_type, entity_local_id, operation_type, expected_version, payload_json, created_at, attempt_count FROM sync_outbox WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY CAST(created_at AS INTEGER) ASC, rowid ASC LIMIT ?",
+            arrayOf(now.toString(), safeLimit.toString())
+        )
+        val result = mutableListOf<SyncOutboxOperation>()
+        while (c.moveToNext()) {
+            result.add(SyncOutboxOperation(
+                operationId = c.getString(0),
+                entityType = c.getString(1),
+                localId = c.getString(2),
+                action = c.getString(3),
+                expectedVersion = c.getInt(4),
+                payloadJson = c.getString(5),
+                createdAt = c.getString(6)?.toLongOrNull() ?: 0L,
+                attemptCount = c.getInt(7)
+            ))
+        }
+        c.close()
+        return result
+    }
+
+    fun getPendingSyncCount(): Int {
+        return android.database.DatabaseUtils.longForQuery(
+            readableDatabase,
+            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending'",
+            null
+        ).toInt()
+    }
+
+    fun markSyncOperationRetry(operationId: String, error: String, nextAttemptAt: Long) {
+        val values = ContentValues().apply {
+            put("attempt_count", android.database.DatabaseUtils.longForQuery(
+                writableDatabase,
+                "SELECT attempt_count + 1 FROM sync_outbox WHERE operation_id = ?",
+                arrayOf(operationId)
+            ).toInt())
+            put("next_attempt_at", nextAttemptAt)
+            put("last_error", error.take(1000))
+            put("state", "pending")
+        }
+        writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+    }
+
+    fun markSyncOperationConflict(operationId: String, error: String) {
+        val values = ContentValues().apply {
+            put("state", "conflict")
+            put("last_error", error.take(1000))
+        }
+        writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+    }
+
+    fun acknowledgeSyncOperation(operationId: String, entityType: String, localId: String, serverVersion: Int) {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            val values = ContentValues().apply {
+                put("state", "synced")
+                putNull("last_error")
+                put("next_attempt_at", 0)
+            }
+            db.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+            val mapping = ContentValues().apply {
+                put("entity_type", entityType)
+                put("entity_local_id", localId)
+                putNull("server_entity_id")
+                put("server_version", serverVersion)
+                put("updated_at", nowStr())
+            }
+            db.insertWithOnConflict("sync_entity_map", null, mapping, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun getSyncCursor(): String {
+        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = 'pull_cursor' LIMIT 1", null)
+        val value = if (c.moveToFirst()) c.getString(0) else ""
+        c.close()
+        return value ?: ""
+    }
+
+    fun saveSyncCursor(cursor: String) {
+        val values = ContentValues().apply {
+            put("key", "pull_cursor")
+            put("value", cursor)
+            put("updated_at", nowStr())
+        }
+        writableDatabase.insertWithOnConflict("sync_metadata", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
 
     fun saveAccount(phone: String, pass: String, sId: String, sName: String, sAddr: String, sCat: String, cur: String, exp: Long) {
         writableDatabase.execSQL(
@@ -263,6 +494,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val c = db.rawQuery("SELECT id, due_date FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(cleanName, supFlag.toString()))
         if (c.moveToFirst()) {
@@ -277,21 +509,31 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             )
         }
         c.close()
+        val saved = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
+        if (saved.moveToFirst()) enqueueClientSync(db, saved.getLong(0))
+        saved.close()
+        }
         if (triggerAutoBackup) onDataChangedCallback?.invoke()
-    }
+}
 
     fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean) {
         val supFlag = if (isSupplier) 1 else 0
-        writableDatabase.execSQL(
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+        db.execSQL(
             "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(txId, kind, personName, personPhone, Math.abs(amount), currency, date.ifEmpty { nowStr() }, dueDate, note, status.ifEmpty { "Faol" }, supFlag)
         )
-    }
+        enqueueTransactionSync(db, txId)
+    
+        }
+}
 
     fun addOrUpdatePersonTx(name: String, phone: String, amount: Long, currency: String, kind: String, note: String, dueDate: String, isSupplier: Boolean, folder: String = "Barchasi") {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val c = db.rawQuery("SELECT id, bal_usd, bal_uzs, due_date FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(cleanName, supFlag.toString()))
         val delta = if (kind == "Chiqim") -amount else amount
@@ -316,6 +558,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             )
         }
         c.close()
+        val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
+        if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+        savedClient.close()
 
         if (amount > 0) {
             val prefix = if (isSupplier) "ST-" else "D-"
@@ -327,14 +572,23 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
                     arrayOf<Any>(catName, Math.abs(amount), currency, exactTime, note)
                 )
+                val cashId = android.database.DatabaseUtils.longForQuery(writableDatabase, "SELECT last_insert_rowid()", null)
+                enqueueSyncOperation(writableDatabase, "cash_entry", cashId.toString(), JSONObject()
+                    .put("direction", "in").put("category", catName).put("amount", Math.abs(amount))
+                    .put("currency", currency).put("payment_type", "Naqd").put("date", exactTime)
+                    .put("note", note).put("creator_label", "Avto"))
             }
         }
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     // Qarz yozuvini o'chirish/yopish: tarixdan o'chib ketmaydi, "O'chirilgan (sana va vaqt)" bo'lib saqlanib qoladi!
     fun updatePersonProfile(oldName: String, newName: String, newPhone: String, isSupplier: Boolean) {
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val cleanNewName = newName.trim().ifEmpty { oldName }
         val cleanNewPhone = newPhone.trim()
@@ -346,13 +600,20 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             "UPDATE transactions SET person_name = ?, person_phone = ? WHERE person_name = ? AND is_supplier = ?",
             arrayOf<Any>(cleanNewName, cleanNewPhone, oldName, supFlag)
         )
+        val updated = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanNewName, supFlag.toString()))
+        if (updated.moveToFirst()) enqueueClientSync(db, updated.getLong(0))
+        updated.close()
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun insertOrUpdatePerson(name: String, phone: String, balUzs: Long, balUsd: Double, isSupplier: Boolean, dueDate: String) {
         val cleanName = name.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val c = db.rawQuery(
             "SELECT id FROM clients WHERE LOWER(name) = LOWER(?) AND is_supplier = ? LIMIT 1",
@@ -370,12 +631,16 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("is_supplier", supFlag)
             put("due_date", dueDate.ifEmpty { "Muddat yo'q" })
         }
-        if (exists && existingId != -1) {
+        val clientId = if (exists && existingId != -1) {
             db.update("clients", cv, "id = ?", arrayOf(existingId.toString()))
+            existingId.toLong()
         } else {
             db.insert("clients", null, cv)
         }
-    }
+        if (clientId > 0) enqueueClientSync(db, clientId)
+    
+        }
+}
 
     fun insertTransactionDirect(
         txId: String,
@@ -393,6 +658,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val cleanName = personName.trim()
         if (cleanName.isEmpty()) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
         val finalTxId = txId.ifEmpty { "D-" + (100000 + Random().nextInt(900000)) }
 
@@ -415,11 +681,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("is_supplier", supFlag)
         }
         db.insert("transactions", null, cv)
-    }
+        enqueueTransactionSync(db, finalTxId)
+    
+        }
+}
 
     fun insertKassaDirect(type: String, category: String, amount: Long, currency: String, payType: String, date: String, note: String, creator: String) {
         if (amount <= 0L) return
         val db = writableDatabase
+        inDatabaseTransaction(db) {
         val cv = ContentValues().apply {
             put("type", type.ifEmpty { "Kirim" })
             put("category", category)
@@ -430,8 +700,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("note", note)
             put("creator", creator.ifEmpty { "Avto" })
         }
-        db.insert("kassa", null, cv)
-    }
+        val rowId = db.insert("kassa", null, cv)
+        if (rowId > 0) enqueueSyncOperation(db, "cash_entry", rowId.toString(), JSONObject()
+            .put("direction", if ((type.ifEmpty { "Kirim" }) == "Kirim") "in" else "out")
+            .put("category", category.ifBlank { "Umumiy" }).put("amount", amount)
+            .put("currency", currency.ifEmpty { "UZS" }).put("payment_type", payType.ifEmpty { "Naqd" })
+            .put("date", date).put("note", note).put("creator_label", creator.ifEmpty { "Avto" }))
+    
+        }
+}
 
     fun deletePersonFromRegistryCompletely(personName: String, isSupplier: Boolean) {
         val db = writableDatabase
@@ -647,12 +924,22 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     fun addProduct(name: String, barcode: String, qty: Int, unit: String, cost: Long, sale: Long, currency: String, supplier: String) {
-        writableDatabase.execSQL(
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+        db.execSQL(
             "INSERT INTO products (name, barcode, qty, unit, cost_price, sale_price, currency, supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(name.trim(), barcode.trim(), qty, unit, cost, sale, currency, supplier)
         )
+        val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+        enqueueSyncOperation(db, "product", id.toString(), JSONObject()
+            .put("name", name.trim()).put("barcode", barcode.trim()).put("quantity", qty)
+            .put("unit", unit).put("cost_price", cost).put("sale_price", sale)
+            .put("currency", currency).put("supplier", supplier))
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun getProducts(query: String = ""): List<ProductRec> {
         val list = mutableListOf<ProductRec>()
@@ -670,12 +957,24 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     fun addKassa(type: String, category: String, amount: Long, currency: String, payType: String, note: String, creator: String) {
-        writableDatabase.execSQL(
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+        val date = nowStr()
+        db.execSQL(
             "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            arrayOf<Any>(type, category, amount, currency, payType, nowStr(), note, creator)
+            arrayOf<Any>(type, category, amount, currency, payType, date, note, creator)
         )
+        val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+        enqueueSyncOperation(db, "cash_entry", id.toString(), JSONObject()
+            .put("direction", if (type == "Kirim") "in" else "out")
+            .put("category", category.ifBlank { "Umumiy" }).put("amount", amount)
+            .put("currency", currency.ifBlank { "UZS" }).put("payment_type", payType.ifBlank { "Naqd" })
+            .put("date", date).put("note", note).put("creator_label", creator))
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun getKassaList(): List<KassaRec> {
         val list = mutableListOf<KassaRec>()
@@ -688,9 +987,18 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     fun addEmployee(name: String, phone: String, salaryType: String) {
-        writableDatabase.execSQL("INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, 'Sotuvchi', ?)", arrayOf<Any>(name.trim(), phone.trim(), salaryType))
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+        db.execSQL("INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, 'Sotuvchi', ?)", arrayOf<Any>(name.trim(), phone.trim(), salaryType))
+        val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+        enqueueSyncOperation(db, "employee", id.toString(), JSONObject()
+            .put("legacy_id", id.toString()).put("name", name.trim()).put("phone", phone.trim())
+            .put("role", "Sotuvchi").put("salary_type", salaryType))
+
+        }
         onDataChangedCallback?.invoke()
-    }
+    
+}
 
     fun getEmployees(): List<Pair<String, String>> {
         val list = mutableListOf<Pair<String, String>>()

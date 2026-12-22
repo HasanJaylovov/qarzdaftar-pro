@@ -1,0 +1,216 @@
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import (
+    AuditLog, CashEntry, Client, ClientOpeningBalance, Employee,
+    FinancialTransaction, Product,
+)
+
+
+def _datetime(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("date fields must be ISO-8601 strings")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("date fields must be valid ISO-8601 strings") from exc
+    return parsed
+
+
+def _decimal(payload, key, default="0"):
+    try:
+        value = Decimal(str(payload.get(key, default)))
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{key} must be a valid decimal") from exc
+    if not value.is_finite():
+        raise ValueError(f"{key} must be finite")
+    return value
+
+
+async def project_sync_operation(
+    db: AsyncSession,
+    *,
+    store_id: UUID,
+    actor_user_id: UUID,
+    operation_id: UUID,
+    entity_type: str,
+    local_id: str,
+    action: str,
+    payload: dict,
+) -> None:
+    """Project a validated sync document into the tenant's relational domain tables.
+
+    Caller owns the transaction. Do not commit here: the sync record, operation
+    receipt, change-feed row, and domain projection must commit atomically.
+    """
+    model_by_type = {
+        "client": Client,
+        "product": Product,
+        "cash_entry": CashEntry,
+        "employee": Employee,
+    }
+
+    if entity_type == "transaction":
+        if action != "upsert":
+            raise ValueError("Financial transactions are append-only")
+        client_local_id = payload["client_local_id"]
+        client = await db.scalar(select(Client).where(
+            Client.store_id == store_id,
+            Client.legacy_id == client_local_id,
+            Client.is_active.is_(True),
+        ).with_for_update())
+        if client is None:
+            raise ValueError(
+                f"Client {client_local_id} is not available; sync the client before its transactions"
+            )
+        transaction = FinancialTransaction(
+            store_id=store_id,
+            client_id=client.id,
+            amount=_decimal(payload, "amount"),
+            kind=payload["kind"],
+            idempotency_key=f"sync:transaction:{local_id}",
+            currency=payload["currency"],
+            legacy_tx_id=local_id,
+            person_name_snapshot=payload.get("person_name_snapshot") or payload.get("person_name") or client.name,
+            person_phone_snapshot=payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone,
+            occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
+            due_date=payload.get("due_date"),
+            status=payload.get("status"),
+            is_supplier=bool(payload.get("is_supplier", False)),
+            created_by=actor_user_id,
+            note=payload.get("note"),
+        )
+        db.add(transaction)
+        await db.flush()
+        domain_id = str(transaction.id)
+
+    else:
+        model = model_by_type.get(entity_type)
+        if model is None:
+            raise ValueError("Unsupported sync entity type")
+
+        identity_field = "legacy_id" if entity_type in {"client", "employee"} else "local_id"
+        identity_value = local_id
+        row = await db.scalar(select(model).where(
+            model.store_id == store_id,
+            getattr(model, identity_field) == identity_value,
+        ).with_for_update())
+
+        if action == "delete":
+            if row is None:
+                raise ValueError(f"{entity_type} does not exist")
+            if entity_type == "client":
+                transaction_count = await db.scalar(select(__import__("sqlalchemy").func.count(FinancialTransaction.id)).where(
+                    FinancialTransaction.store_id == store_id,
+                    FinancialTransaction.client_id == row.id,
+                ))
+                opening_balance_count = await db.scalar(select(__import__("sqlalchemy").func.count(ClientOpeningBalance.id)).where(
+                    ClientOpeningBalance.store_id == store_id,
+                    ClientOpeningBalance.client_id == row.id,
+                ))
+                if transaction_count or opening_balance_count:
+                    raise ValueError("Client has financial history and cannot be archived")
+                row.is_active = False
+            elif entity_type == "product":
+                row.is_active = False
+            elif entity_type == "employee":
+                row.is_active = False
+            else:
+                raise ValueError("This entity cannot be deleted")
+            domain_id = str(row.id)
+        elif entity_type == "client":
+            if row is None:
+                row = Client(store_id=store_id, legacy_id=local_id, name=payload["name"])
+                db.add(row)
+            row.name = payload["name"].strip()
+            row.phone = payload.get("phone")
+            row.address = payload.get("address")
+            row.folder = payload.get("folder")
+            row.due_date = payload.get("due_date")
+            row.note = payload.get("note")
+            row.is_supplier = bool(payload.get("is_supplier", False))
+            row.is_active = True
+            await db.flush()
+            for currency, amount in payload.get("opening_balances", {}).items():
+                balance = await db.scalar(select(ClientOpeningBalance).where(
+                    ClientOpeningBalance.store_id == store_id,
+                    ClientOpeningBalance.client_id == row.id,
+                    ClientOpeningBalance.currency == currency,
+                ).with_for_update())
+                if balance is None:
+                    balance = ClientOpeningBalance(
+                        store_id=store_id, client_id=row.id, currency=currency,
+                        amount=_decimal({"amount": amount}, "amount"),
+                        legacy_amount_text=str(amount), created_by=actor_user_id,
+                    )
+                    db.add(balance)
+                else:
+                    incoming_amount = _decimal({"amount": amount}, "amount")
+                    if balance.amount != incoming_amount:
+                        raise ValueError(
+                            f"Opening balance for {currency} already exists and is immutable"
+                        )
+            domain_id = str(row.id)
+        elif entity_type == "product":
+            if row is None:
+                row = Product(store_id=store_id, local_id=local_id, name=payload["name"])
+                db.add(row)
+            row.name = payload["name"].strip()
+            row.barcode = payload.get("barcode")
+            row.unit = payload.get("unit") or "dona"
+            row.quantity = _decimal(payload, "quantity")
+            row.sale_price = _decimal(payload, "sale_price")
+            row.cost_price = _decimal(payload, "cost_price")
+            row.currency = payload["currency"]
+            row.supplier = payload.get("supplier")
+            row.is_active = True
+            await db.flush()
+            domain_id = str(row.id)
+        elif entity_type == "cash_entry":
+            if row is not None:
+                raise ValueError("Cash entries are append-only and cannot be replaced")
+            row = CashEntry(
+                store_id=store_id, local_id=local_id,
+                amount=_decimal(payload, "amount"), currency=payload["currency"],
+                direction=payload["direction"], category=payload["category"].strip(),
+                payment_type=payload.get("payment_type"), note=payload.get("note"),
+                occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
+                creator_label=payload.get("creator_label"), created_by=actor_user_id,
+            )
+            db.add(row)
+            await db.flush()
+            domain_id = str(row.id)
+        else:  # employee
+            legacy_id = payload.get("legacy_id") or local_id
+            if legacy_id != local_id:
+                raise ValueError("employee legacy_id must match the sync local_id")
+            row = await db.scalar(select(Employee).where(
+                Employee.store_id == store_id,
+                Employee.legacy_id == legacy_id,
+            ).with_for_update())
+            if row is None:
+                row = Employee(store_id=store_id, legacy_id=legacy_id, name=payload["name"], role=payload["role"])
+                db.add(row)
+            row.name = payload["name"].strip()
+            row.phone = payload.get("phone")
+            row.role = payload["role"]
+            row.salary_type = payload.get("salary_type")
+            row.is_active = True
+            await db.flush()
+            domain_id = str(row.id)
+
+    db.add(AuditLog(
+        store_id=store_id,
+        actor_user_id=actor_user_id,
+        action=f"sync.{entity_type}.{action}",
+        entity_type=entity_type,
+        entity_id=domain_id,
+        details='{"source":"offline_sync"}',
+    ))
+    await db.flush()
