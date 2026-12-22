@@ -24,6 +24,10 @@ class Store(Base):
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    legacy_admin_store_id: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True)
+    legacy_subscription_active: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    legacy_subscription_expiry_millis: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    legacy_subscription_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 class User(Base):
