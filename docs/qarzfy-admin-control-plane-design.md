@@ -103,3 +103,31 @@ Do not infer the live implementation from the repository's older `server.py`.
 - Web and Android use the same V25 subscription decisions.
 - Automated tests cover unauthorized API calls, invalid store IDs, duplicate registration, API timeout, stale cache, active/expired/blocked stores, and mapping failures.
 - Staging verification completes before any production change.
+
+## Source audit from the uploaded PythonAnywhere application archive
+
+The uploaded archive contains `flask_app.py`, `qarzfy_admin.db`, and `qarzdaftar.db`. The source was inspected locally; no live PythonAnywhere session was opened and no database writes were made.
+
+Confirmed security findings in the uploaded `flask_app.py`:
+
+- Flask `app.secret_key` is hard-coded in source. Move it to a high-entropy environment variable and rotate the exposed value before deployment; preserve existing admin login credentials.
+- The Telegram bot token is hard-coded in source. Treat it as compromised, rotate it with BotFather, and load the replacement from an environment variable.
+- `init_db()` inserts default admin settings when missing and unconditionally writes the configured Telegram admin ID to the settings table. Do not run this initializer as part of a read-only inspection or migration until its write behavior is corrected and reviewed.
+- Store passwords are stored as plaintext in SQLite and selected into the Developer Admin dashboard response. The dashboard template displays them. A future security patch should stop displaying password values and plan a controlled password-hash migration separately; do not rewrite existing password rows as part of this integration.
+- `/api/register_store` accepts client-provided store identifiers and credentials without machine-to-machine authentication. It can create or update a store record.
+- `/api/status/<store_id>` is unauthenticated and returns subscription/payment display information. For unknown IDs it returns a trial response, so it must not be used as a trusted V25 authorization decision.
+- `/api/chat/messages/<store_id>`, `/api/chat/send`, and `/store/<store_id>` expose or mutate chat data without a consistent authenticated tenant boundary.
+- Admin mutation routes use GET for subscription extension and activation toggles, and the form routes shown in source do not implement CSRF protection.
+- The `/store/<store_id>` page interpolates database-backed values into HTML without contextual escaping, creating an XSS risk.
+
+### Required remediation sequence
+
+1. Confirm the exact deployed source and WSGI entrypoint; the uploaded archive alone does not prove it is byte-for-byte identical to the running deployment.
+2. Rotate the exposed Telegram bot token and replace the Flask session secret through PythonAnywhere environment configuration.
+3. Add a dedicated server-to-server credential for internal V25 endpoints; never reuse the human admin password.
+4. Add authenticated internal endpoints with strict schemas, idempotency, safe response fields, rate limits, and audit logging.
+5. Remove password display from the admin UI without changing existing password values; design any password-hash migration as a separate, explicitly approved operation.
+6. Add CSRF protection and change state-changing admin actions to POST, preserving the existing UI and login flow.
+7. Test against a copy of the database first, then schedule a controlled production rollout with a verified backup and rollback plan.
+
+The findings above are based on the uploaded source file, not a live production inspection. The current WSGI file and exact deployed code are still required before deployment.
