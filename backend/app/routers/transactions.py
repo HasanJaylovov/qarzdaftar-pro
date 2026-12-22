@@ -38,7 +38,7 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
         if not _same_operation(existing, payload):
             raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
         return existing
-    client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id))
+    client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id, Client.is_active.is_(True)))
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
