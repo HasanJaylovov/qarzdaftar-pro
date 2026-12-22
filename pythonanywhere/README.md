@@ -7,8 +7,8 @@ These files are prepared for the existing Flask app but are **not deployed**.
    existing `mysite/pythonanywhere/` directory.
 3. Run the additive migration script once from PythonAnywhere Bash. Verify the
    success message and retain the backup.
-4. In the existing `flask_app.py`, after `app = Flask(__name__)` and after
-   the WSGI-provided environment variables are loaded, register the blueprint:
+4. In the existing `flask_app.py`, after `DB_PATH = ...` has been defined,
+   register the blueprint:
 
    ```python
    from pythonanywhere.qarzfy_internal_api import create_internal_api
