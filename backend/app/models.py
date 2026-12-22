@@ -18,13 +18,14 @@ class Role(str, enum.Enum):
 
 class Store(Base):
     __tablename__ = "stores"
+    __table_args__ = (UniqueConstraint("legacy_admin_store_id", name="uq_stores_legacy_admin_store_id"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="UZS")
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    legacy_admin_store_id: Mapped[str | None] = mapped_column(String(80), nullable=True, unique=True)
+    legacy_admin_store_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     legacy_subscription_active: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     legacy_subscription_expiry_millis: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     legacy_subscription_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
