@@ -22,7 +22,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Standalone V25 sign-in / owner registration screen.
@@ -187,6 +186,7 @@ class V25AuthActivity : AppCompatActivity() {
             try {
                 val session = repository.register(phone, name, store, password)
                 showStatus("Hisob yaratildi. Do‘kon ID: ${session.storeId}", false)
+                actionButton.isEnabled = true
                 actionButton.text = "Sessiyani yopish"
                 actionButton.setOnClickListener {
                     screenScope.launch {
@@ -212,6 +212,7 @@ class V25AuthActivity : AppCompatActivity() {
                 when (val result = repository.login(phone, password, storeId)) {
                     is V25AuthClient.LoginResult.Authenticated -> {
                         showStatus("Muvaffaqiyatli kirildi. Do‘kon ID: ${result.session.storeId}", false)
+                        actionButton.isEnabled = true
                         actionButton.text = "Sessiyani yopish"
                         actionButton.setOnClickListener {
                             screenScope.launch {
