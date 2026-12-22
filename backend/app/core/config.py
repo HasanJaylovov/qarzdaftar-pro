@@ -1,5 +1,5 @@
 from functools import lru_cache
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +18,18 @@ class Settings(BaseSettings):
     legacy_admin_base_url: str = ""
     legacy_admin_api_token: str = ""
     legacy_admin_timeout_seconds: float = 8.0
+
+    @model_validator(mode="after")
+    def validate_legacy_admin_pair(self):
+        has_url = bool(self.legacy_admin_base_url.strip())
+        has_token = bool(self.legacy_admin_api_token.strip())
+        if has_url != has_token:
+            raise ValueError("LEGACY_ADMIN_BASE_URL and LEGACY_ADMIN_API_TOKEN must be configured together")
+        if has_url and not self.legacy_admin_base_url.startswith("https://"):
+            raise ValueError("LEGACY_ADMIN_BASE_URL must use HTTPS")
+        if self.legacy_admin_timeout_seconds <= 0:
+            raise ValueError("LEGACY_ADMIN_TIMEOUT_SECONDS must be positive")
+        return self
 
     @field_validator("jwt_secret")
     @classmethod
