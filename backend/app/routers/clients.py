@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import AuditLog, Client, ClientOpeningBalance, FinancialTransaction
+from app.models import AuditLog, Client, ClientOpeningBalance, FinancialTransaction, Store
 from app.tenancy import TenantContext, has_permission, require_permission
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -53,6 +53,8 @@ async def _client_rows(db: AsyncSession, store_id: UUID, *, active: bool):
 async def _balances(db: AsyncSession, store_id: UUID, client_ids: list[UUID]):
     if not client_ids:
         return {}
+    store = await db.scalar(select(Store).where(Store.id == store_id))
+    base_currency = store.currency if store else "UZS"
     totals: dict[UUID, dict[str, dict[str, Decimal]]] = {}
 
     opening_rows = await db.execute(
@@ -92,7 +94,6 @@ async def _balances(db: AsyncSession, store_id: UUID, client_ids: list[UUID]):
     balances = {}
     for client_id, currencies in totals.items():
         currency_totals = []
-        total_debt = total_payments = outstanding = Decimal("0")
         for currency, values in sorted(currencies.items()):
             debt, payments = values["debt"], values["payments"]
             currency_totals.append({
@@ -101,13 +102,11 @@ async def _balances(db: AsyncSession, store_id: UUID, client_ids: list[UUID]):
                 "total_payments": payments,
                 "outstanding_balance": debt - payments,
             })
-            total_debt += debt
-            total_payments += payments
-            outstanding += debt - payments
+        base = currencies.get(base_currency, {"debt": Decimal("0"), "payments": Decimal("0")})
         balances[client_id] = {
-            "total_debt": total_debt,
-            "total_payments": total_payments,
-            "outstanding_balance": outstanding,
+            "total_debt": base["debt"],
+            "total_payments": base["payments"],
+            "outstanding_balance": base["debt"] - base["payments"],
             "currency_totals": currency_totals,
         }
     return balances
