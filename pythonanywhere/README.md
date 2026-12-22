@@ -23,7 +23,8 @@ These files are prepared for the existing Flask app but are **not deployed**.
 
    The import must resolve from the `mysite` project root. Add an empty
    `pythonanywhere/__init__.py` file if required by the deployment layout.
-5. Reload only after reviewing the backup, migration result, and code diff.
+5. Remove the old hard-coded Telegram `setWebhook` URL from `DASHBOARD_HTML`; it contains a retired token and must not expose any bot token in browser markup.
+6. Reload only after reviewing the backup, migration result, and code diff.
 
 The bridge endpoints expose only a minimal store identifier or subscription
 state. They do not expose the Developer Admin login, password, card settings,
