@@ -2,7 +2,8 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/ap
 
 export type AuthResult = { access_token: string; token_type: string; expires_in: number; user_id: string; store_id: string; role: string };
 export type StoreChoice = { store_id: string; store_name: string; role: string };
-export type Client = { id: string; name: string; phone: string | null; note: string | null };
+export type Client = { id: string; name: string; phone: string | null; note: string | null; total_debt: string; total_payments: string; outstanding_balance: string; currency_totals: { currency: string; total_debt: string; total_payments: string; outstanding_balance: string }[] };
+export type ClientTransaction = { id: string; amount: string; currency: string; kind: "debt" | "payment"; note: string | null; created_at: string };
 export type Summary = { clients_count: number; total_debt: string; total_payments: string; outstanding_balance: string };
 export type CashSummary = { total_in: string; total_out: string; balance: string };
 
@@ -21,6 +22,10 @@ export const api = {
   register: (payload: { phone: string; full_name: string; store_name: string; password: string }) => request<AuthResult>("/auth/register", undefined, { method: "POST", body: JSON.stringify(payload) }),
   clients: (token: string) => request<Client[]>("/clients", token),
   createClient: (token: string, payload: { name: string; phone?: string; note?: string }) => request<Client>("/clients", token, { method: "POST", body: JSON.stringify(payload) }),
+  archivedClients: (token: string) => request<Client[]>("/clients/archived", token),
+  archiveClient: (token: string, id: string) => request<void>("/clients/" + id, token, { method: "DELETE" }),
+  restoreClient: (token: string, id: string) => request<Client>("/clients/" + id + "/restore", token, { method: "POST" }),
+  clientTransactions: (token: string, id: string) => request<ClientTransaction[]>("/clients/" + id + "/transactions", token),
   summary: (token: string) => request<Summary>("/reports/summary", token),
   cash: (token: string) => request<CashSummary>("/cash/summary", token),
   addCash: (token: string, payload: { amount: number; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
