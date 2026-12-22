@@ -41,15 +41,15 @@ def _legacy_error() -> HTTPException:
 async def _link_store_to_legacy(
     db: AsyncSession,
     store: Store,
-    payload: OwnerRegister,
+    phone: str,
 ) -> None:
     """Idempotently create the canonical Developer Admin store and cache its plan."""
     try:
         client = LegacyAdminClient()
         legacy_store_id = await client.create_store(
             external_ref=store.id,
-            store_name=payload.store_name.strip(),
-            phone=payload.phone,
+            store_name=store.name,
+            phone=phone,
             category="Umumiy",
         )
         subscription = await client.get_subscription(legacy_store_id)
@@ -134,7 +134,7 @@ async def register_owner(payload: OwnerRegister, db: AsyncSession = Depends(get_
                 .order_by(Store.created_at.desc())
             )
             if pending is not None:
-                await _link_store_to_legacy(db, pending, payload)
+                await _link_store_to_legacy(db, pending, existing_user.phone)
                 membership = await db.scalar(
                     select(Membership).where(
                         Membership.user_id == existing_user.id,
@@ -171,7 +171,7 @@ async def register_owner(payload: OwnerRegister, db: AsyncSession = Depends(get_
         raise HTTPException(status_code=409, detail="Account could not be created")
 
     if settings.legacy_admin_enabled:
-        await _link_store_to_legacy(db, store, payload)
+        await _link_store_to_legacy(db, store, user.phone)
 
     return _auth_response(user, membership)
 
