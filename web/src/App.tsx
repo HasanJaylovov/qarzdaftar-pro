@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashSummary, Client, money, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashSummary, Client, ClientTransaction, money, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -20,6 +20,10 @@ export default function App() {
   const [storeChoices, setStoreChoices] = useState<StoreChoice[]>([]);
   const [pendingCredentials, setPendingCredentials] = useState<{phone:string;password:string}|null>(null);
   const [clients, setClients] = useState<Client[]>([]);
+  const [archivedClients, setArchivedClients] = useState<Client[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [selectedClient, setSelectedClient] = useState<string | null>(null);
+  const [clientHistory, setClientHistory] = useState<ClientTransaction[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [cash, setCash] = useState<CashSummary | null>(null);
   const [clientName, setClientName] = useState("");
@@ -40,6 +44,10 @@ export default function App() {
       canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),
     ]);
     setClients(c); setCash(k);
+    if (canManage(current.role)) {
+      try { setArchivedClients(await api.archivedClients(current.access_token)); }
+      catch { setArchivedClients([]); }
+    }
     if (canManage(current.role)) setSummary(await api.summary(current.access_token));
     else setSummary(null);
     if (!transactionClient && c.length) setTransactionClient(c[0].id);
@@ -85,6 +93,36 @@ export default function App() {
     try {
       await api.createClient(session.access_token, { name: clientName, phone: clientPhone || undefined });
       setClientName(""); setClientPhone(""); await loadDashboard(session); setNotice("Mijoz saqlandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleClientHistory(clientId: string) {
+    if (!session) return;
+    if (selectedClient === clientId) { setSelectedClient(null); setClientHistory([]); return; }
+    setBusy(true); setError("");
+    try { setClientHistory(await api.clientTransactions(session.access_token, clientId)); setSelectedClient(clientId); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function archiveClient(client: Client) {
+    if (!session || !window.confirm(`"${client.name}" mijozini arxivga o'tkazasizmi? Qarz va to'lov tarixi saqlanadi.`)) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.archiveClient(session.access_token, client.id);
+      setSelectedClient(null); setClientHistory([]);
+      await loadDashboard(session); setNotice("Mijoz arxivga o'tkazildi. Moliyaviy tarixi saqlandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function restoreClient(client: Client) {
+    if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.restoreClient(session.access_token, client.id);
+      await loadDashboard(session); setNotice("Mijoz qayta tiklandi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -145,7 +183,14 @@ export default function App() {
       <div className="panel">
         <div className="panel-heading"><div><p className="eyebrow">MIJOZLAR</p><h2>Mijozlar ro‘yxati</h2></div><span className="count">{clients.length}</span></div>
         {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
-        <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-row" key={client.id}><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small></div></div>)}</div>
+        <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-entry" key={client.id}>
+          <div className="client-row"><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div className="client-main"><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small><div className="client-balances"><span>Qarz: <b>{money(client.total_debt)}</b></span><span>To'lov: <b>{money(client.total_payments)}</b></span><span>Qoldiq: <b>{money(client.outstanding_balance)}</b></span></div></div></div>
+          <div className="client-actions"><button className="mini-button" onClick={()=>toggleClientHistory(client.id)}>{selectedClient===client.id?"Tarixni yopish":"Tarix"}</button>{canManage(session.role) && <button className="mini-button danger" disabled={busy} onClick={()=>archiveClient(client)}>Arxivlash</button>}</div>
+          {selectedClient===client.id && <div className="history-list">{clientHistory.length===0?<p className="empty">Operatsiyalar topilmadi.</p>:clientHistory.map(tx=><div className="history-row" key={tx.id}><span>{new Date(tx.created_at).toLocaleString("uz-UZ")}</span><b className={tx.kind==="debt"?"debt":"payment"}>{tx.kind==="debt"?"Qarz +":"To'lov −"} {money(tx.amount)} {tx.currency}</b></div>)}</div>}
+        </div>)}</div>
+        {canManage(session.role) && <div className="archive-panel"><button className="archive-toggle" onClick={()=>setShowArchived(!showArchived)}>🗃 O'chirilgan mijozlar ({archivedClients.length}) {showArchived?"▲":"▼"}</button>
+          {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {money(client.outstanding_balance)}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
+        </div>}
       </div>
       <div className="side-stack">
         {canTakePayments(session.role) && <div className="panel"><p className="eyebrow">QARZ DAFTARI</p><h2>Qarz / to‘lov yozish</h2>
