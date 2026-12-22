@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import Client, FinancialTransaction, Store
+from app.models import Client, ClientOpeningBalance, FinancialTransaction, Store
 from app.tenancy import TenantContext, require_permission
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -53,6 +53,28 @@ async def store_summary(
             total_debt=debt,
             total_payments=payments,
             outstanding_balance=debt - payments,
+        )
+    opening_totals = await db.execute(
+        select(
+            ClientOpeningBalance.currency,
+            func.coalesce(func.sum(ClientOpeningBalance.amount), 0),
+        )
+        .where(ClientOpeningBalance.store_id == ctx.store_id)
+        .group_by(ClientOpeningBalance.currency)
+    )
+    for currency, opening_amount in opening_totals.all():
+        existing = by_currency.get(currency, CurrencyTotals(
+            currency=currency,
+            total_debt=Decimal("0"),
+            total_payments=Decimal("0"),
+            outstanding_balance=Decimal("0"),
+        ))
+        debt = existing.total_debt + Decimal(opening_amount)
+        by_currency[currency] = CurrencyTotals(
+            currency=currency,
+            total_debt=debt,
+            total_payments=existing.total_payments,
+            outstanding_balance=debt - existing.total_payments,
         )
     base = by_currency.get(base_currency, CurrencyTotals(
         currency=base_currency, total_debt=Decimal("0"),
