@@ -1,6 +1,9 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
 from app.core.config import settings
+from app.db import engine
 from app.routers.auth import router as auth_router
 from app.routers.cash import router as cash_router
 from app.routers.clients import router as clients_router
@@ -21,9 +24,22 @@ app.include_router(cash_router, prefix=settings.api_v1_prefix)
 app.include_router(reports_router, prefix=settings.api_v1_prefix)
 app.include_router(sync_router, prefix=settings.api_v1_prefix)
 
+
 @app.get("/health", tags=["health"])
 async def health() -> dict[str, str]:
     return {"status": "ok", "service": "qarzfy-v25-api"}
+
+
+@app.get("/ready", tags=["health"])
+async def readiness() -> dict[str, str]:
+    """Readiness probe that verifies the API can execute a real database query."""
+    try:
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="database unavailable")
+    return {"status": "ready", "database": "connected"}
+
 
 @app.get(f"{settings.api_v1_prefix}/health", tags=["health"])
 async def api_health() -> dict[str, str]:
