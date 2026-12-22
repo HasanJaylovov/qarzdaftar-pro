@@ -4,6 +4,7 @@ This module deliberately does not access or share the legacy SQLite database.
 """
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 import httpx
@@ -99,7 +100,7 @@ class LegacyAdminClient:
     async def get_subscription(self, store_id: str) -> LegacySubscription:
         payload = await self._request(
             "GET",
-            f"/internal/v1/stores/{store_id}/subscription",
+            f"/internal/v1/stores/{quote(store_id, safe='')}/subscription",
         )
         active = payload.get("active")
         expiry = payload.get("expiry_millis")
