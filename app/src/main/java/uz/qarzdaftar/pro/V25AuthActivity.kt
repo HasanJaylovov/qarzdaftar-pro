@@ -258,7 +258,7 @@ class V25AuthActivity : AppCompatActivity() {
             textSize = 15f
             setTextColor(Color.WHITE)
             setHintTextColor(muted)
-            singleLine = true
+            isSingleLine = true
             setPadding(dp(14), 0, dp(14), 0)
             background = rounded(Color.rgb(28, 43, 65), 12)
             layoutParams = LinearLayout.LayoutParams(
