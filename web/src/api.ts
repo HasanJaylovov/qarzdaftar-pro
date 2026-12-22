@@ -32,6 +32,10 @@ export const api = {
   addTransaction: (token: string, payload: { client_id: string; amount: number; kind: "debt" | "payment" }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
 };
 
+export function currencyMoney(value: string | number, currency: string): string {
+  return new Intl.NumberFormat("uz-UZ", { maximumFractionDigits: 2 }).format(Number(value || 0)) + (currency === "USD" ? " $" : " so‘m");
+}
+
 export function money(value: string | number): string {
   return new Intl.NumberFormat("uz-UZ", { maximumFractionDigits: 0 }).format(Number(value || 0)) + " so‘m";
 }
