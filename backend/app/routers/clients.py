@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -26,6 +27,7 @@ class ClientRead(BaseModel):
     total_debt: Decimal = Decimal("0")
     total_payments: Decimal = Decimal("0")
     outstanding_balance: Decimal = Decimal("0")
+    currency_totals: list[dict] = Field(default_factory=list)
 
 
 class TransactionRead(BaseModel):
@@ -35,7 +37,7 @@ class TransactionRead(BaseModel):
     currency: str
     kind: str
     note: str | None
-    created_at: object
+    created_at: datetime
 
 
 async def _client_rows(db: AsyncSession, store_id: UUID, *, active: bool):
