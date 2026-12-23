@@ -276,6 +276,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
         if (localId.isBlank()) return
+        if (entityType == "cash_entry" && !payload.has("register_id")) {
+            val selectedRegister = ctx.getSharedPreferences("qarzfy_v25_cash_register", Context.MODE_PRIVATE)
+                .getString("selected_register_id", null)
+            if (!selectedRegister.isNullOrBlank()) payload.put("register_id", selectedRegister)
+        }
 
         // Mutable records are coalesced while still pending; financial entries remain append-only.
         if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
@@ -4803,13 +4808,21 @@ class MainActivity : AppCompatActivity() {
             try {
                 val client = V25CashRegisterClient()
                 val registers = withContext(Dispatchers.IO) { client.list(session.accessToken) }
-                val lines = registers.joinToString("\n") {
+                val labels = registers.map {
                     (if (it.isActive) "● " else "○ ") + it.name + (if (it.isDefault) " · Asosiy" else "") + (if (it.isActive) "" else " · Yopiq")
-                }
-                val message = if (lines.isBlank()) "Hozircha kassalar yo‘q." else lines
+                }.toTypedArray()
                 val builder = AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Onlayn kassalar")
-                    .setMessage(message + "\n\nKassalar web va Android uchun serverda saqlanadi.")
+                    .setTitle("Onlayn kassani tanlang")
+                    .setItems(labels) { _, index ->
+                        val chosen = registers[index]
+                        if (chosen.isActive) {
+                            getSharedPreferences("qarzfy_v25_cash_register", Context.MODE_PRIVATE)
+                                .edit().putString("selected_register_id", chosen.id).apply()
+                            Toast.makeText(this@MainActivity, "Tanlandi: " + chosen.name, Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Yopiq kassani tanlab bo‘lmaydi.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                     .setNegativeButton("Yopish", null)
                 if (session.role == "owner") {
                     builder.setPositiveButton("＋ Kassa qo‘shish") { _, _ ->
