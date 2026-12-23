@@ -1,12 +1,12 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 import json
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import AuditLog, CashEntry, Store
+from app.models import AuditLog, CashEntry, CashRegister, Store
 from app.tenancy import TenantContext, require_permission
 
 router = APIRouter(prefix="/cash", tags=["cash"])
@@ -14,6 +14,7 @@ router = APIRouter(prefix="/cash", tags=["cash"])
 
 class CashEntryCreate(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    register_id: UUID | None = None
     currency: str | None = Field(default=None, pattern="^(UZS|USD)$")
     direction: str = Field(pattern="^(in|out)$")
     category: str = Field(min_length=2, max_length=80)
@@ -23,6 +24,7 @@ class CashEntryCreate(BaseModel):
 class CashEntryRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+    register_id: UUID
     amount: Decimal
     currency: str
     direction: str
@@ -100,7 +102,7 @@ async def create_cash_entry(
     currency = payload.currency or (store.currency if store else "UZS")
     entry_id = uuid4()
     entry = CashEntry(
-        id=entry_id, store_id=ctx.store_id, amount=payload.amount,
+        id=entry_id, store_id=ctx.store_id, register_id=register.id, amount=payload.amount,
         currency=currency, direction=payload.direction,
         category=payload.category.strip(), note=payload.note, created_by=ctx.user_id,
     )
@@ -109,7 +111,7 @@ async def create_cash_entry(
         store_id=ctx.store_id, actor_user_id=ctx.user_id,
         action=f"cash.{payload.direction}", entity_type="cash_entry",
         entity_id=str(entry_id),
-        details=json.dumps({"category": payload.category, "currency": currency}),
+        details=json.dumps({"category": payload.category, "currency": currency, "register_id": str(register.id)}),
     ))
     await db.commit()
     await db.refresh(entry)
