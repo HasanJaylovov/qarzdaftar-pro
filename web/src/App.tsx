@@ -38,11 +38,18 @@ export default function App() {
   const [notice, setNotice] = useState("");
 
   async function loadDashboard(current: Session) {
-    const [c, k] = await Promise.all([
+    const [c, registers] = await Promise.all([
       api.clients(current.access_token),
-      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),
+      canUseCash(current.role) ? api.cashRegisters(current.access_token) : Promise.resolve([]),
     ]);
-    setClients(c); setCash(k);
+    const activeRegisters = registers.filter(r => r.is_active);
+    const chosen = activeRegisters.some(r => r.id === selectedRegisterId)
+      ? selectedRegisterId
+      : (activeRegisters.find(r => r.is_default)?.id || activeRegisters[0]?.id || "");
+    setClients(c);
+    setCashRegisters(registers);
+    setSelectedRegisterId(chosen);
+    setCash(canUseCash(current.role) && chosen ? await api.cash(current.access_token, chosen) : null);
     if (canManage(current.role)) setSummary(await api.summary(current.access_token));
     else setSummary(null);
     if (!transactionClient && c.length) setTransactionClient(c[0].id);
