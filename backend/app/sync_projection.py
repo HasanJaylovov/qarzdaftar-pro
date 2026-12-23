@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    AuditLog, CashEntry, Client, ClientOpeningBalance, Employee,
+    AuditLog, CashEntry, CashRegister, Client, ClientOpeningBalance, Employee,
     FinancialTransaction, Product,
 )
 
