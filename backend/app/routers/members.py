@@ -80,6 +80,7 @@ async def create_member(
             permissions=json.dumps(payload.permissions, separators=(",", ":"), sort_keys=True),
         )
         db.add(membership)
+        await db.flush()
         db.add(AuditLog(
             store_id=ctx.store_id,
             actor_user_id=ctx.user_id,
