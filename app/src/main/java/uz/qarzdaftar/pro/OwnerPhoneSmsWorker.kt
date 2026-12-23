@@ -16,6 +16,7 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 
+@Suppress("DEPRECATION")
 class OwnerPhoneSmsWorker(
     appContext: android.content.Context,
     params: WorkerParameters
@@ -51,7 +52,6 @@ class OwnerPhoneSmsWorker(
                 val manager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     applicationContext.getSystemService(SmsManager::class.java) ?: SmsManager.getDefault()
                 } else {
-                    @Suppress("DEPRECATION")
                     SmsManager.getDefault()
                 }
                 val parts = manager.divideMessage(job.message)
