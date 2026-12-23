@@ -4743,6 +4743,111 @@ class MainActivity : AppCompatActivity() {
     }
 
 
+
+    private fun openSmsGatewaySetup() {
+        val repository = V25AuthRepository(this)
+        CoroutineScope(Dispatchers.Main).launch {
+            val session = repository.currentSession()
+            if (session != null) {
+                showSmsGatewayControl(session)
+                return@launch
+            }
+            val form = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(22, 8, 22, 4)
+            }
+            val phone = EditText(this@MainActivity).apply {
+                hint = "V25 egasi telefon raqami"
+                inputType = InputType.TYPE_CLASS_PHONE
+            }
+            val password = EditText(this@MainActivity).apply {
+                hint = "V25 parol"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            form.addView(phone)
+            form.addView(password)
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Asosiy SMS telefonini ulash")
+                .setMessage("SMS yuboruvchi telefon faqat do‘kon egasining V25 hisobi orqali ulanadi.")
+                .setView(form)
+                .setNegativeButton("Bekor qilish", null)
+                .setPositiveButton("Kirish") { _, _ ->
+                    CoroutineScope(Dispatchers.Main).launch {
+                        try {
+                            when (val result = repository.login(phone.text.toString(), password.text.toString())) {
+                                is V25AuthClient.LoginResult.Authenticated -> showSmsGatewayControl(result.session)
+                                is V25AuthClient.LoginResult.SelectStore -> {
+                                    val choices = result.stores
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Do‘konni tanlang")
+                                        .setItems(choices.map { it.storeName + " · " + it.role }.toTypedArray()) { _, index ->
+                                            CoroutineScope(Dispatchers.Main).launch {
+                                                try {
+                                                    val chosen = repository.login(phone.text.toString(), password.text.toString(), choices[index].storeId)
+                                                    if (chosen is V25AuthClient.LoginResult.Authenticated) showSmsGatewayControl(chosen.session)
+                                                } catch (error: Exception) {
+                                                    Toast.makeText(this@MainActivity, error.message ?: "Kirish xatosi", Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }.setNegativeButton("Bekor qilish", null).show()
+                                }
+                            }
+                        } catch (error: Exception) {
+                            Toast.makeText(this@MainActivity, error.message ?: "V25 serveriga ulanib bo‘lmadi", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.show()
+        }
+    }
+
+    private fun showSmsGatewayControl(session: V25AuthClient.Session) {
+        if (session.role != "owner") {
+            Toast.makeText(this, "Asosiy SMS telefonini faqat do‘kon egasi ulay oladi.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val tokenStore = SmsGatewayTokenStore(this)
+        val connected = !tokenStore.loadToken().isNullOrBlank()
+        val message = if (connected) {
+            "Bu telefon asosiy SMS yuboruvchi sifatida ulangan. Kassirlar kiritgan qarz SMSlari shu SIM-kartadan yuboriladi."
+        } else {
+            "Bu telefon asosiy SMS yuboruvchi bo‘ladi. Internet va SMS ruxsati kerak. Telefon internetga ulanganda navbatdagi xabarlarni avtomatik tekshiradi."
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (connected) "SMS telefoni ulangan" else "Asosiy SMS telefonini ulash")
+            .setMessage(message)
+            .setNegativeButton("Yopish", null)
+        builder.setPositiveButton(if (connected) "Telefonni uzish" else "Ulash") { _, _ ->
+            CoroutineScope(Dispatchers.Main).launch {
+                try {
+                    if (connected) {
+                        V25SmsGatewayClient().revoke(session.accessToken)
+                        tokenStore.clear()
+                        OwnerPhoneSmsScheduler.stop(this@MainActivity)
+                        Toast.makeText(this@MainActivity, "Asosiy SMS telefoni uzildi.", Toast.LENGTH_LONG).show()
+                    } else {
+                        if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.SEND_SMS), 100)
+                            Toast.makeText(this@MainActivity, "SMS ruxsatini bering, keyin telefonni qayta ulang.", Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        val devicePrefs = getSharedPreferences("qarzfy_sms_gateway_device", Context.MODE_PRIVATE)
+                        val deviceId = devicePrefs.getString("device_id", null) ?: UUID.randomUUID().toString().also {
+                            devicePrefs.edit().putString("device_id", it).apply()
+                        }
+                        val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
+                        val gatewayToken = V25SmsGatewayClient().register(session.accessToken, deviceId, deviceName)
+                        tokenStore.saveToken(gatewayToken)
+                        OwnerPhoneSmsScheduler.start(this@MainActivity)
+                        Toast.makeText(this@MainActivity, "Asosiy SMS telefoni ulandi. SMS navbati avtomatik ishlaydi.", Toast.LENGTH_LONG).show()
+                    }
+                } catch (error: Exception) {
+                    Toast.makeText(this@MainActivity, error.message ?: "SMS telefonini sozlab bo‘lmadi", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        builder.show()
+    }
+
     private fun openOnlineCashRegisters() {
         val repository = V25AuthRepository(this)
         CoroutineScope(Dispatchers.Main).launch {
@@ -4907,6 +5012,7 @@ class MainActivity : AppCompatActivity() {
         // Rasmdagi 7-ekran menyulari: Hisob ma'lumotlari, Xavfsizlik, Bildirishnomalar, Dastur haqida, Sozlamalar
         val menuItems = listOf(
             "🏪   Onlayn kassalarni boshqarish" to { openOnlineCashRegisters() },
+            "📨   Asosiy SMS telefonini ulash" to { openSmsGatewaySetup() },
             "🪪   Hisob ma'lumotlari" to { openBusinessInfoDialog() },
             "🛡️   Xavfsizlik (6-xonali PIN, Face ID, Avto-Lock)" to { showPinAndBiometricSettingsDialog() },
             "🔔   Bildirishnomalar va Avto-SMS" to { showNotificationsSheet() },
