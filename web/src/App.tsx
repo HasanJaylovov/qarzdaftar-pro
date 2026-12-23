@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashRegister, CashSummary, Client, money, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashRegister, CashSummary, Client, money, SmsOutboxItem, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -23,6 +23,8 @@ export default function App() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [cash, setCash] = useState<CashSummary | null>(null);
   const [cashRegisters, setCashRegisters] = useState<CashRegister[]>([]);
+  const [smsOutbox, setSmsOutbox] = useState<SmsOutboxItem[]>([]);
+  const [smsGatewayActive, setSmsGatewayActive] = useState<boolean | null>(null);
   const [selectedRegisterId, setSelectedRegisterId] = useState("");
   const [newRegisterName, setNewRegisterName] = useState("");
   const [clientName, setClientName] = useState("");
@@ -52,6 +54,11 @@ export default function App() {
     setCash(canUseCash(current.role) && chosen ? await api.cash(current.access_token, chosen) : null);
     if (canManage(current.role)) setSummary(await api.summary(current.access_token));
     else setSummary(null);
+    if (current.role === "owner") {
+      const [outboxResult, gatewayResult] = await Promise.allSettled([api.smsOutbox(current.access_token), api.smsGatewayStatus(current.access_token)]);
+      setSmsOutbox(outboxResult.status === "fulfilled" ? outboxResult.value : []);
+      setSmsGatewayActive(gatewayResult.status === "fulfilled" ? gatewayResult.value.active : false);
+    } else { setSmsOutbox([]); setSmsGatewayActive(null); }
     if (!transactionClient && c.length) setTransactionClient(c[0].id);
   }
 
@@ -135,8 +142,15 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function retrySms(id: string) {
+    if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try { await api.retrySms(session.access_token, id); await loadDashboard(session); setNotice("SMS qayta yuborish navbatiga qo‘shildi."); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
   function logout() {
-    sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null); setCashRegisters([]); setSelectedRegisterId("");
+    sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null); setCashRegisters([]); setSelectedRegisterId(""); setSmsOutbox([]); setSmsGatewayActive(null);
   }
 
   if (!session) return <main className="auth-shell">
@@ -184,6 +198,13 @@ export default function App() {
           <label>Faol kassa<select value={selectedRegisterId} onChange={async e=>{ const id=e.target.value; setSelectedRegisterId(id); if(session && id) setCash(await api.cash(session.access_token,id)); }}><option value="">Kassani tanlang</option>{cashRegisters.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name}{r.is_default?" · Asosiy":""}</option>)}</select></label>
           {session.role === "owner" && <form className="inline-form" onSubmit={addCashRegister}><input required minLength={2} value={newRegisterName} onChange={e=>setNewRegisterName(e.target.value)} placeholder="Yangi kassa nomi" /><button className="primary" disabled={busy}>Kassa qo‘shish</button></form>}
           <div className="history-list">{cashRegisters.map(r=><div className="history-row" key={r.id}><span>{r.name}{r.is_default?" · Asosiy":""}{!r.is_active?" · Faol emas":""}</span>{session.role==="owner" && !r.is_default && <button className="mini-button" disabled={busy} onClick={()=>toggleCashRegister(r)}>{r.is_active?"Yopish":"Faollashtirish"}</button>}</div>)}</div>
+        </div>}
+        {session.role === "owner" && <div className="panel"><p className="eyebrow">SMS NAZORATI</p><h2>Asosiy telefon va SMS navbati</h2>
+          <div className="cash-line"><span>Asosiy telefon</span><strong>{smsGatewayActive === null ? "Tekshirilmoqda" : smsGatewayActive ? "Ulangan" : "Ulanmagan"}</strong></div>
+          <div className="cash-line"><span>Navbatdagi / jarayondagi</span><strong>{smsOutbox.filter(x=>x.status==="queued" || x.status==="processing").length}</strong></div>
+          <div className="cash-line"><span>Yuborilgan</span><strong>{smsOutbox.filter(x=>x.status==="sent").length}</strong></div>
+          <div className="history-list">{smsOutbox.length === 0 ? <p className="empty">SMS tarixi hozircha bo‘sh.</p> : smsOutbox.slice(0,12).map(item=><div className="history-row" key={item.id}><div><strong>{item.phone} · {item.status==="sent"?"Yuborildi":item.status==="failed"?"Xatolik":item.status==="processing"?"Jarayonda":"Navbatda"}</strong><small>{item.message}</small>{item.last_error && <small className="error">{item.last_error}</small>}</div>{(item.status==="failed" || item.status==="processing") && <button className="mini-button" disabled={busy} onClick={()=>retrySms(item.id)}>Qayta yuborish</button>}</div>)}</div>
+          <button className="ghost" disabled={busy} onClick={()=>loadDashboard(session)}>SMS holatini yangilash</button>
         </div>}
         {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSA AMALIYOTI</p><h2>Kirim / chiqim</h2>
           <form className="stack" onSubmit={addCash}>
