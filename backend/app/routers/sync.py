@@ -279,13 +279,6 @@ async def push_changes(
                 error="Cashier role cannot sync this entity type",
             ))
             continue
-        if ctx.role == "cashier" and operation.entity_type == "transaction" and operation.payload.get("kind") != "payment":
-            results.append(OperationResult(
-                operation_id=operation.operation_id, status="rejected",
-                entity_type=operation.entity_type, local_id=operation.local_id,
-                error="Cashier role may only sync payment transactions",
-            ))
-            continue
         if operation.entity_type in {"transaction", "cash_entry"} and (operation.action != "upsert" or operation.expected_version != 0):
             results.append(OperationResult(
                 operation_id=operation.operation_id, status="rejected",
