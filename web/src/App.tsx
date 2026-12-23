@@ -50,11 +50,16 @@ export default function App() {
   const [stockReason, setStockReason] = useState<Record<string, string>>({});
   const [clientName, setClientName] = useState("");
   const [clientPhone, setClientPhone] = useState("");
+  const [clientNote, setClientNote] = useState("");
   const [cashAmount, setCashAmount] = useState("");
+  const [cashCurrency, setCashCurrency] = useState<"UZS"|"USD">("UZS");
+  const [cashNote, setCashNote] = useState("");
   const [cashDirection, setCashDirection] = useState<"in"|"out">("in");
   const [cashCategory, setCashCategory] = useState("Savdo");
   const [transactionClient, setTransactionClient] = useState("");
   const [transactionAmount, setTransactionAmount] = useState("");
+  const [transactionCurrency, setTransactionCurrency] = useState<"UZS"|"USD">("UZS");
+  const [transactionNote, setTransactionNote] = useState("");
   const [transactionKind, setTransactionKind] = useState<"debt"|"payment">("payment");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -167,9 +172,9 @@ export default function App() {
     setBusy(true); setError(""); setNotice("");
     try {
       await api.addTransaction(session.access_token, {
-        client_id: transactionClient, amount: Number(transactionAmount), kind: transactionKind,
+        client_id: transactionClient, amount: Number(transactionAmount), currency: transactionCurrency, kind: transactionKind, note: transactionNote || undefined,
       });
-      setTransactionAmount(""); await loadDashboard(session); setNotice(transactionKind === "debt" ? "Qarz yozildi." : "To‘lov qabul qilindi.");
+      setTransactionAmount(""); setTransactionNote(""); await loadDashboard(session); setNotice(transactionKind === "debt" ? "Qarz yozildi." : "To‘lov qabul qilindi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -270,7 +275,7 @@ export default function App() {
     <section className="content-grid">
       <div className="panel">
         <div className="panel-heading"><div><p className="eyebrow">MIJOZLAR</p><h2>Mijozlar ro‘yxati</h2></div><span className="count">{clients.length}</span></div>
-        {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
+        {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><input value={clientNote} onChange={e=>setClientNote(e.target.value)} placeholder="Izoh (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
         <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-entry" key={client.id}>
           <div className="client-row"><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div className="client-main"><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small><div className="client-balances">{client.currency_totals.length ? client.currency_totals.map(t=><span key={t.currency}>{t.currency} · Qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · To'lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · Qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>) : <span>Hozircha qarz yoki to'lov yo'q.</span>}</div></div></div>
           <div className="client-actions"><button className="mini-button" onClick={()=>toggleClientHistory(client.id)}>{selectedClient===client.id?"Tarixni yopish":"Tarix"}</button>{canManage(session.role) && <button className="mini-button danger" disabled={busy} onClick={()=>archiveClient(client)}>Arxivlash</button>}</div>
@@ -296,6 +301,7 @@ export default function App() {
             <label>Izoh / kategoriya<input required value={cashCategory} onChange={e=>setCashCategory(e.target.value)} /></label>
             <button className="primary" disabled={busy}>Amaliyotni saqlash</button>
           </form>
+          {(cash?.currency_totals ?? []).map(t=><div className="cash-line" key={t.currency}><span>{t.currency} qoldiq</span><strong>{currencyMoney(t.balance,t.currency)}</strong></div>)}
           <div className="cash-line"><span>Jami kirim</span><strong>{money(cash?.total_in ?? 0)}</strong></div><div className="cash-line"><span>Jami chiqim</span><strong>{money(cash?.total_out ?? 0)}</strong></div>
         </div>}
         {canUseCash(session.role) && <div className="panel">
