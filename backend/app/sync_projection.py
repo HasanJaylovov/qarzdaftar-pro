@@ -175,8 +175,23 @@ async def project_sync_operation(
         elif entity_type == "cash_entry":
             if row is not None:
                 raise ValueError("Cash entries are append-only and cannot be replaced")
+            register_id = payload.get("register_id")
+            if register_id:
+                register = await db.scalar(select(CashRegister).where(
+                    CashRegister.id == UUID(str(register_id)),
+                    CashRegister.store_id == store_id,
+                    CashRegister.is_active.is_(True),
+                ))
+            else:
+                register = await db.scalar(select(CashRegister).where(
+                    CashRegister.store_id == store_id,
+                    CashRegister.is_default.is_(True),
+                    CashRegister.is_active.is_(True),
+                ))
+            if register is None:
+                raise ValueError("No active cash register is available for this store")
             row = CashEntry(
-                store_id=store_id, local_id=local_id,
+                store_id=store_id, register_id=register.id, local_id=local_id,
                 amount=_decimal(payload, "amount"), currency=payload["currency"],
                 direction=payload["direction"], category=payload["category"].strip(),
                 payment_type=payload.get("payment_type"), note=payload.get("note"),
