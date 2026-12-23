@@ -63,7 +63,10 @@ export default function App() {
   async function loadDashboard(current: Session) {
     const [c, k, entries, inventory, team] = await Promise.all([
       api.clients(current.access_token),
-      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),\n      canUseCash(current.role) ? api.cashEntries(current.access_token) : Promise.resolve([]),\n      canManage(current.role) ? api.products(current.access_token) : Promise.resolve([]),\n      canManage(current.role) ? api.members(current.access_token) : Promise.resolve([]),
+      canUseCash(current.role) ? api.cash(current.access_token).catch(()=>null) : Promise.resolve(null),
+      canUseCash(current.role) ? api.cashEntries(current.access_token).catch(()=>[]) : Promise.resolve([]),
+      canManage(current.role) ? api.products(current.access_token).catch(()=>[]) : Promise.resolve([]),
+      canManage(current.role) ? api.members(current.access_token).catch(()=>[]) : Promise.resolve([]),
     ]);
     setClients(c); setCash(k); setCashEntries(entries); setProducts(inventory); setMembers(team);
     if (canManage(current.role)) {
