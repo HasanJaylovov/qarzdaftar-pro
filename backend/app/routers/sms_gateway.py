@@ -38,6 +38,17 @@ class SmsResultRequest(BaseModel):
     error: str | None = Field(default=None, max_length=1000)
 
 
+class SmsOutboxRead(BaseModel):
+    id: UUID
+    phone: str
+    message: str
+    status: str
+    attempts: int
+    last_error: str | None
+    created_at: datetime
+    sent_at: datetime | None
+
+
 class GatewayStatusRead(BaseModel):
     active: bool
     device_id: UUID
@@ -183,6 +194,33 @@ async def finish_job(
     job.locked_at = None
     await db.commit()
     return None
+
+
+@router.get("/outbox", response_model=list[SmsOutboxRead])
+async def list_sms_outbox(
+    limit: int = Query(default=100, ge=1, le=300),
+    ctx: TenantContext = Depends(require_roles("owner")),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = await db.scalars(
+        select(SmsOutbox)
+        .where(SmsOutbox.store_id == ctx.store_id)
+        .order_by(SmsOutbox.created_at.desc())
+        .limit(limit)
+    )
+    return [
+        SmsOutboxRead(
+            id=row.id,
+            phone=row.phone,
+            message=row.message,
+            status=row.status,
+            attempts=row.attempts,
+            last_error=row.last_error,
+            created_at=row.created_at,
+            sent_at=row.sent_at,
+        )
+        for row in rows.all()
+    ]
 
 
 @router.post("/jobs/{job_id}/retry", status_code=204)
