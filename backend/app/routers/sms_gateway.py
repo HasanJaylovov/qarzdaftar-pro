@@ -76,11 +76,8 @@ async def register_gateway(
     existing = await db.scalar(
         select(SmsGatewayDevice).where(SmsGatewayDevice.store_id == ctx.store_id).with_for_update()
     )
-    if existing is not None and existing.is_active and existing.device_id != payload.device_id:
-        raise HTTPException(
-            status_code=409,
-            detail="Another main SMS phone is already connected. Revoke it before connecting a new phone.",
-        )
+    # An authenticated owner explicitly linking a new phone rotates the single
+    # store gateway credential; the previous phone becomes unusable immediately.
     token = secrets.token_urlsafe(48)
     if existing is None:
         existing = SmsGatewayDevice(
