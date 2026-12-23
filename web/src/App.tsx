@@ -190,6 +190,7 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  // Inventory adjustments are audited by the API; this UI requires a reason for every stock change.
   async function adjustProduct(product: Product) {
     if (!session) return;
     const delta = Number(stockDelta[product.id] || 0);
