@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashSummary, Client, ClientTransaction, currencyMoney, money, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashEntry, CashSummary, Client, ClientTransaction, currencyMoney, money, Product, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -26,6 +26,15 @@ export default function App() {
   const [clientHistory, setClientHistory] = useState<ClientTransaction[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [cash, setCash] = useState<CashSummary | null>(null);
+  const [cashEntries, setCashEntries] = useState<CashEntry[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productName, setProductName] = useState("");
+  const [productSku, setProductSku] = useState("");
+  const [productUnit, setProductUnit] = useState("dona");
+  const [productQuantity, setProductQuantity] = useState("0");
+  const [productPrice, setProductPrice] = useState("0");
+  const [stockDelta, setStockDelta] = useState<Record<string, string>>({});
+  const [stockReason, setStockReason] = useState<Record<string, string>>({});
   const [clientName, setClientName] = useState("");
   const [clientPhone, setClientPhone] = useState("");
   const [cashAmount, setCashAmount] = useState("");
@@ -39,11 +48,11 @@ export default function App() {
   const [notice, setNotice] = useState("");
 
   async function loadDashboard(current: Session) {
-    const [c, k] = await Promise.all([
+    const [c, k, entries, inventory] = await Promise.all([
       api.clients(current.access_token),
-      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),
+      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),\n      canUseCash(current.role) ? api.cashEntries(current.access_token) : Promise.resolve([]),\n      canManage(current.role) ? api.products(current.access_token) : Promise.resolve([]),
     ]);
-    setClients(c); setCash(k);
+    setClients(c); setCash(k); setCashEntries(entries); setProducts(inventory);
     if (canManage(current.role)) {
       try { setArchivedClients(await api.archivedClients(current.access_token)); }
       catch { setArchivedClients([]); }
@@ -149,6 +158,31 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function addProduct(event: FormEvent) {
+    event.preventDefault(); if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.createProduct(session.access_token, { name: productName, sku: productSku || undefined, unit: productUnit, quantity: Number(productQuantity), sale_price: Number(productPrice) });
+      setProductName(""); setProductSku(""); setProductQuantity("0"); setProductPrice("0");
+      await loadDashboard(session); setNotice("Mahsulot omborga qo‘shildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function adjustProduct(product: Product) {
+    if (!session) return;
+    const delta = Number(stockDelta[product.id] || 0);
+    const reason = (stockReason[product.id] || "").trim();
+    if (!delta || !reason) { setError("Ombor miqdorini o‘zgartirish uchun miqdor va sabab kiriting."); return; }
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.adjustStock(session.access_token, product.id, { delta, reason });
+      setStockDelta(v=>({...v,[product.id]:""})); setStockReason(v=>({...v,[product.id]:""}));
+      await loadDashboard(session); setNotice("Ombor qoldig‘i yangilandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   function logout() {
     sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null);
   }
@@ -210,6 +244,24 @@ export default function App() {
             <button className="primary" disabled={busy}>Amaliyotni saqlash</button>
           </form>
           <div className="cash-line"><span>Jami kirim</span><strong>{money(cash?.total_in ?? 0)}</strong></div><div className="cash-line"><span>Jami chiqim</span><strong>{money(cash?.total_out ?? 0)}</strong></div>
+        </div>}
+        {canUseCash(session.role) && <div className="panel">
+          <p className="eyebrow">KASSA JURNALI</p><h2>Oxirgi kirim-chiqimlar</h2>
+          <div className="history-list">{cashEntries.length===0?<p className="empty">Kassa yozuvlari mavjud emas.</p>:cashEntries.slice(0,12).map(entry=><div className="history-row" key={entry.id}><span>{entry.category} · {entry.currency}</span><b className={entry.direction==="in"?"payment":"debt"}>{entry.direction==="in"?"+":"−"} {currencyMoney(entry.amount,entry.currency)}</b></div>)}</div>
+        </div>}
+        {canManage(session.role) && <div className="panel">
+          <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
+          <form className="stack" onSubmit={addProduct}>
+            <label>Mahsulot nomi<input required minLength={2} value={productName} onChange={e=>setProductName(e.target.value)} placeholder="Masalan: Un 1 kg" /></label>
+            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>
+            <div className="inline-form"><label>Birlik<input value={productUnit} onChange={e=>setProductUnit(e.target.value)} /></label><label>Boshlang‘ich miqdor<input type="number" min="0" step="0.001" value={productQuantity} onChange={e=>setProductQuantity(e.target.value)} /></label></div>
+            <label>Sotuv narxi<input type="number" min="0" step="0.01" value={productPrice} onChange={e=>setProductPrice(e.target.value)} /></label>
+            <button className="primary" disabled={busy}>Mahsulot qo‘shish</button>
+          </form>
+          <div className="client-list">{products.length===0?<p className="empty">Omborda mahsulot yo‘q.</p>:products.map(product=><div className="client-entry" key={product.id}>
+            <div className="client-main"><strong>{product.name}</strong><small>{product.sku || "Kod yo‘q"} · {product.sale_price} so‘m</small><div className="client-balances"><span>Qoldiq: <b>{product.quantity} {product.unit}</b></span></div></div>
+            <div className="inline-form"><input type="number" step="0.001" value={stockDelta[product.id] || ""} onChange={e=>setStockDelta(v=>({...v,[product.id]:e.target.value}))} placeholder="+/- miqdor" /><input value={stockReason[product.id] || ""} onChange={e=>setStockReason(v=>({...v,[product.id]:e.target.value}))} placeholder="O‘zgartirish sababi" /><button className="mini-button" disabled={busy} onClick={()=>adjustProduct(product)}>Yangilash</button></div>
+          </div>)}</div>
         </div>}
       </div>
     </section>
