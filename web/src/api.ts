@@ -8,6 +8,8 @@ export type Summary = { clients_count: number; total_debt: string; total_payment
 export type CashSummary = { total_in: string; total_out: string; balance: string; currency_totals?: { currency: string; total_in: string; total_out: string; balance: string }[] };
 export type Product = { id: string; name: string; sku: string | null; unit: string; quantity: string; sale_price: string; is_active: boolean };
 export type CashEntry = { id: string; amount: string; currency: string; direction: "in" | "out"; category: string; note: string | null };
+export type Member = { id: string; user_id: string; full_name: string; phone: string; role: string; is_blocked: boolean; permissions: string };
+export type MemberPermissions = Record<string, boolean>;
 
 async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(API_BASE + path, {
@@ -34,6 +36,10 @@ export const api = {
   products: (token: string) => request<Product[]>("/products", token),
   createProduct: (token: string, payload: { name: string; sku?: string; unit: string; quantity: number; sale_price: number }) => request<Product>("/products", token, { method: "POST", body: JSON.stringify(payload) }),
   adjustStock: (token: string, id: string, payload: { delta: number; reason: string }) => request<Product>("/products/" + id + "/adjust", token, { method: "POST", body: JSON.stringify(payload) }),
+  members: (token: string) => request<Member[]>("/members", token),
+  createMember: (token: string, payload: { phone: string; full_name: string; password: string; role: string; permissions: MemberPermissions }) => request<Member>("/members", token, { method: "POST", body: JSON.stringify(payload) }),
+  setMemberBlocked: (token: string, id: string, is_blocked: boolean) => request<Member>("/members/" + id + "/block", token, { method: "PATCH", body: JSON.stringify({ is_blocked }) }),
+  updateMemberPermissions: (token: string, id: string, permissions: MemberPermissions) => request<Member>("/members/" + id + "/permissions", token, { method: "PATCH", body: JSON.stringify({ permissions }) }),
   addCash: (token: string, payload: { amount: number; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
   addTransaction: (token: string, payload: { client_id: string; amount: number; kind: "debt" | "payment" }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
 };
