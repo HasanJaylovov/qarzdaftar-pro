@@ -42,6 +42,7 @@ export const api = {
   updateMemberPermissions: (token: string, id: string, permissions: MemberPermissions) => request<Member>("/members/" + id + "/permissions", token, { method: "PATCH", body: JSON.stringify({ permissions }) }),
   addCash: (token: string, payload: { amount: number; currency?: "UZS" | "USD"; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
   addTransaction: (token: string, payload: { client_id: string; amount: number; currency?: "UZS" | "USD"; kind: "debt" | "payment"; note?: string }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
+  reverseTransaction: (token: string, id: string) => request<ClientTransaction>("/transactions/" + id + "/reverse", token, { method: "POST" }),
 };
 
 export function currencyMoney(value: string | number, currency: string): string {
