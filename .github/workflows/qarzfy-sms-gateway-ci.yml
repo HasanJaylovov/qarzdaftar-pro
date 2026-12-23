@@ -1,4 +1,5 @@
 name: QarzFy owner-phone SMS gateway CI
+# Covers the latest owner-phone queue, legacy cash-register fallback, and Android worker changes.
 
 on:
   pull_request:
