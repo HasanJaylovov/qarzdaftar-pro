@@ -6,7 +6,7 @@ import java.io.BufferedReader
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class OwnerSmsJob(val id: String, val phone: String, val message: String)
+data class OwnerSmsJob(val id: String, val phone: String, val message: String)\n\nclass SmsGatewayApiException(val statusCode: Int, message: String) : Exception(message)
 
 class V25SmsGatewayClient(
     private val baseUrl: String = V25AuthClient.STAGING_BASE_URL
@@ -61,7 +61,7 @@ class V25SmsGatewayClient(
             val response = stream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
             if (code !in 200..299) {
                 val detail = try { JSONObject(response).optString("detail") } catch (_: Exception) { "" }
-                throw IllegalStateException(detail.ifBlank { "SMS server HTTP $code" })
+                throw SmsGatewayApiException(code, detail.ifBlank { "SMS server HTTP $code" })
             }
             return response
         } finally {
