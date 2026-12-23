@@ -22,7 +22,7 @@ export const api = {
   clients: (token: string) => request<Client[]>("/clients", token),
   createClient: (token: string, payload: { name: string; phone?: string; note?: string }) => request<Client>("/clients", token, { method: "POST", body: JSON.stringify(payload) }),
   summary: (token: string) => request<Summary>("/reports/summary", token),
-  cash: (token: string) => request<CashSummary>("/cash/summary", token),
+  cashRegisters: (token: string) => request<CashRegister[]>("/cash-registers", token),\n  createCashRegister: (token: string, payload: { name: string; code?: string }) => request<CashRegister>("/cash-registers", token, { method: "POST", body: JSON.stringify(payload) }),\n  updateCashRegister: (token: string, id: string, payload: { name?: string; is_active?: boolean }) => request<CashRegister>("/cash-registers/" + id, token, { method: "PATCH", body: JSON.stringify(payload) }),\n  cash: (token: string, registerId?: string) => request<CashSummary>("/cash/summary" + (registerId ? "?register_id=" + encodeURIComponent(registerId) : ""), token),
   addCash: (token: string, payload: { amount: number; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
   addTransaction: (token: string, payload: { client_id: string; amount: number; kind: "debt" | "payment" }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
 };
