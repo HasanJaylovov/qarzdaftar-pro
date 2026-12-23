@@ -47,6 +47,7 @@ class SmsOutboxRead(BaseModel):
     last_error: str | None
     created_at: datetime
     sent_at: datetime | None
+    locked_at: datetime | None
 
 
 class GatewayStatusRead(BaseModel):
@@ -218,6 +219,7 @@ async def list_sms_outbox(
             last_error=row.last_error,
             created_at=row.created_at,
             sent_at=row.sent_at,
+            locked_at=row.locked_at,
         )
         for row in rows.all()
     ]
