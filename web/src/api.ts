@@ -5,7 +5,9 @@ export type StoreChoice = { store_id: string; store_name: string; role: string }
 export type Client = { id: string; name: string; phone: string | null; note: string | null; total_debt: string; total_payments: string; outstanding_balance: string; currency_totals: { currency: string; total_debt: string; total_payments: string; outstanding_balance: string }[] };
 export type ClientTransaction = { id: string; amount: string; currency: string; kind: "debt" | "payment"; note: string | null; created_at: string };
 export type Summary = { clients_count: number; total_debt: string; total_payments: string; outstanding_balance: string; currency_totals: { currency: string; total_debt: string; total_payments: string; outstanding_balance: string }[] };
-export type CashSummary = { total_in: string; total_out: string; balance: string };
+export type CashSummary = { total_in: string; total_out: string; balance: string; currency_totals?: { currency: string; total_in: string; total_out: string; balance: string }[] };
+export type Product = { id: string; name: string; sku: string | null; unit: string; quantity: string; sale_price: string; is_active: boolean };
+export type CashEntry = { id: string; amount: string; currency: string; direction: "in" | "out"; category: string; note: string | null };
 
 async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(API_BASE + path, {
@@ -28,6 +30,10 @@ export const api = {
   clientTransactions: (token: string, id: string) => request<ClientTransaction[]>("/clients/" + id + "/transactions", token),
   summary: (token: string) => request<Summary>("/reports/summary", token),
   cash: (token: string) => request<CashSummary>("/cash/summary", token),
+  cashEntries: (token: string) => request<CashEntry[]>("/cash/entries", token),
+  products: (token: string) => request<Product[]>("/products", token),
+  createProduct: (token: string, payload: { name: string; sku?: string; unit: string; quantity: number; sale_price: number }) => request<Product>("/products", token, { method: "POST", body: JSON.stringify(payload) }),
+  adjustStock: (token: string, id: string, payload: { delta: number; reason: string }) => request<Product>("/products/" + id + "/adjust", token, { method: "POST", body: JSON.stringify(payload) }),
   addCash: (token: string, payload: { amount: number; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
   addTransaction: (token: string, payload: { client_id: string; amount: number; kind: "debt" | "payment" }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
 };
