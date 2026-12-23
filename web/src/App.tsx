@@ -70,7 +70,7 @@ export default function App() {
       try { setArchivedClients(await api.archivedClients(current.access_token)); }
       catch { setArchivedClients([]); }
     }
-    if (canManage(current.role)) setSummary(await api.summary(current.access_token));
+    if (canManage(current.role)) setSummary(await api.summary(current.access_token).catch(()=>null));
     else setSummary(null);
     if (!transactionClient && c.length) setTransactionClient(c[0].id);
   }
