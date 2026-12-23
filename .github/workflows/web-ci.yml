@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/qarzfy-v25-online
+      - feature/qarzfy-owner-phone-sms-gateway
     paths:
       - "web/**"
       - ".github/workflows/web-ci.yml"
