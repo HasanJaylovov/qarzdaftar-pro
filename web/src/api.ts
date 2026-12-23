@@ -6,6 +6,7 @@ export type Client = { id: string; name: string; phone: string | null; note: str
 export type Summary = { clients_count: number; total_debt: string; total_payments: string; outstanding_balance: string };
 export type CashSummary = { total_in: string; total_out: string; balance: string; currency_totals?: { currency: string; total_in: string; total_out: string; balance: string }[] };
 export type CashRegister = { id: string; name: string; code: string | null; is_default: boolean; is_active: boolean };
+export type SmsOutboxItem = { id: string; phone: string; message: string; status: "queued" | "processing" | "sent" | "failed"; attempts: number; last_error: string | null; created_at: string; sent_at: string | null };
 
 async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(API_BASE + path, {
@@ -29,6 +30,9 @@ export const api = {
   cash: (token: string, registerId?: string) => request<CashSummary>("/cash/summary" + (registerId ? "?register_id=" + encodeURIComponent(registerId) : ""), token),
   addCash: (token: string, payload: { amount: number; register_id?: string; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
   addTransaction: (token: string, payload: { client_id: string; amount: number; kind: "debt" | "payment" }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
+  smsOutbox: (token: string) => request<SmsOutboxItem[]>("/sms/gateway/outbox?limit=100", token),
+  retrySms: (token: string, id: string) => request<void>("/sms/gateway/jobs/" + id + "/retry", token, { method: "POST" }),
+  smsGatewayStatus: (token: string) => request<{ active: boolean; device_id: string; device_name: string | null; last_seen_at: string }>("/sms/gateway/status", token),
 };
 
 export function money(value: string | number): string {
