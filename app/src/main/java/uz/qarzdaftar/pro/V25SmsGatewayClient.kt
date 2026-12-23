@@ -6,7 +6,9 @@ import java.io.BufferedReader
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class OwnerSmsJob(val id: String, val phone: String, val message: String)\n\nclass SmsGatewayApiException(val statusCode: Int, message: String) : Exception(message)
+data class OwnerSmsJob(val id: String, val phone: String, val message: String)
+
+class SmsGatewayApiException(val statusCode: Int, message: String) : Exception(message)
 
 class V25SmsGatewayClient(
     private val baseUrl: String = V25AuthClient.STAGING_BASE_URL
