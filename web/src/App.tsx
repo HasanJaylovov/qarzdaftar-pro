@@ -242,6 +242,21 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function reverseTransaction(tx: ClientTransaction) {
+    if (!session) return;
+    if (tx.note?.startsWith("Bekor qilish:")) { setError("Bekor qilish yozuvini yana bekor qilib bo‘lmaydi."); return; }
+    if (clientHistory.some(item=>item.note === "Bekor qilish: " + tx.id)) { setError("Bu operatsiya avval bekor qilingan."); return; }
+    const label = tx.kind === "debt" ? "qarz" : "to‘lov";
+    if (!window.confirm(`Ushbu ${label} yozuvini bekor qilasizmi? Asl yozuv saqlanadi va qarama-qarshi yozuv qo‘shiladi.`)) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.reverseTransaction(session.access_token, tx.id);
+      if (selectedClient) setClientHistory(await api.clientTransactions(session.access_token, selectedClient));
+      await loadDashboard(session); setNotice("Operatsiya bekor qilindi. Asl yozuv tarixda saqlandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   function logout() {
     sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null);
   }
@@ -280,7 +295,7 @@ export default function App() {
         <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-entry" key={client.id}>
           <div className="client-row"><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div className="client-main"><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small><div className="client-balances">{client.currency_totals.length ? client.currency_totals.map(t=><span key={t.currency}>{t.currency} · Qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · To'lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · Qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>) : <span>Hozircha qarz yoki to'lov yo'q.</span>}</div></div></div>
           <div className="client-actions"><button className="mini-button" onClick={()=>toggleClientHistory(client.id)}>{selectedClient===client.id?"Tarixni yopish":"Tarix"}</button>{canManage(session.role) && <button className="mini-button danger" disabled={busy} onClick={()=>archiveClient(client)}>Arxivlash</button>}</div>
-          {selectedClient===client.id && <div className="history-list">{clientHistory.length===0?<p className="empty">Operatsiyalar topilmadi.</p>:clientHistory.map(tx=><div className="history-row" key={tx.id}><span>{new Date(tx.created_at).toLocaleString("uz-UZ")}</span><b className={tx.kind==="debt"?"debt":"payment"}>{tx.kind==="debt"?"Qarz +":"To'lov −"} {currencyMoney(tx.amount,tx.currency)}</b></div>)}</div>}
+          {selectedClient===client.id && <div className="history-list">{clientHistory.length===0?<p className="empty">Operatsiyalar topilmadi.</p>:clientHistory.map(tx=><div className="history-row" key={tx.id}><span>{new Date(tx.created_at).toLocaleString("uz-UZ")}<small>{tx.note || ""}</small></span><b className={tx.note?.startsWith("Bekor qilish:")?"muted":tx.kind==="debt"?"debt":"payment"}>{tx.note?.startsWith("Bekor qilish:")?"Bekor qilish · ":tx.kind==="debt"?"Qarz +":"To‘lov −"} {currencyMoney(tx.amount,tx.currency)}</b>{canManage(session.role) && !tx.note?.startsWith("Bekor qilish:") && (clientHistory.some(item=>item.note === "Bekor qilish: " + tx.id) ? <small className="muted">Bekor qilingan</small> : <button className="mini-button danger" disabled={busy} onClick={()=>reverseTransaction(tx)}>Bekor qilish</button>)}</div>)}</div>}
         </div>)}</div>
         {canManage(session.role) && <div className="archive-panel"><button className="archive-toggle" onClick={()=>setShowArchived(!showArchived)}>🗃 O'chirilgan mijozlar ({archivedClients.length}) {showArchived?"▲":"▼"}</button>
           {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {client.currency_totals.map(t=>currencyMoney(t.outstanding_balance,t.currency)).join(" / ") || "0 so‘m"}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
