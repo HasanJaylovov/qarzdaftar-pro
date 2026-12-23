@@ -6,7 +6,7 @@ export type Client = { id: string; name: string; phone: string | null; note: str
 export type Summary = { clients_count: number; total_debt: string; total_payments: string; outstanding_balance: string };
 export type CashSummary = { total_in: string; total_out: string; balance: string; currency_totals?: { currency: string; total_in: string; total_out: string; balance: string }[] };
 export type CashRegister = { id: string; name: string; code: string | null; is_default: boolean; is_active: boolean };
-export type SmsOutboxItem = { id: string; phone: string; message: string; status: "queued" | "processing" | "sent" | "failed"; attempts: number; last_error: string | null; created_at: string; sent_at: string | null };
+export type SmsOutboxItem = { id: string; phone: string; message: string; status: "queued" | "processing" | "sent" | "failed"; attempts: number; last_error: string | null; created_at: string; sent_at: string | null; locked_at: string | null };
 
 async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(API_BASE + path, {
