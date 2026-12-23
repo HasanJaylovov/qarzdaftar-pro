@@ -40,8 +40,8 @@ export const api = {
   createMember: (token: string, payload: { phone: string; full_name: string; password: string; role: string; permissions: MemberPermissions }) => request<Member>("/members", token, { method: "POST", body: JSON.stringify(payload) }),
   setMemberBlocked: (token: string, id: string, is_blocked: boolean) => request<Member>("/members/" + id + "/block", token, { method: "PATCH", body: JSON.stringify({ is_blocked }) }),
   updateMemberPermissions: (token: string, id: string, permissions: MemberPermissions) => request<Member>("/members/" + id + "/permissions", token, { method: "PATCH", body: JSON.stringify({ permissions }) }),
-  addCash: (token: string, payload: { amount: number; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
-  addTransaction: (token: string, payload: { client_id: string; amount: number; kind: "debt" | "payment" }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
+  addCash: (token: string, payload: { amount: number; currency?: "UZS" | "USD"; direction: "in" | "out"; category: string; note?: string }) => request("/cash/entries", token, { method: "POST", body: JSON.stringify(payload) }),
+  addTransaction: (token: string, payload: { client_id: string; amount: number; currency?: "UZS" | "USD"; kind: "debt" | "payment"; note?: string }) => request("/transactions/" + payload.kind, token, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify(payload) }),
 };
 
 export function currencyMoney(value: string | number, currency: string): string {
