@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    AuditLog, CashEntry, CashRegister, Client, ClientOpeningBalance, Employee,
+    AuditLog, CashEntry, CashRegister, Client, ClientOpeningBalance, Employee, SmsOutbox,
     FinancialTransaction, Product,
 )
 
@@ -88,6 +88,21 @@ async def project_sync_operation(
         )
         db.add(transaction)
         await db.flush()
+        phone = (payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone or "").strip()
+        if transaction.kind == "debt" and phone:
+            store = await db.scalar(select(Store).where(Store.id == store_id))
+            db.add(SmsOutbox(
+                id=uuid4(),
+                store_id=store_id,
+                transaction_id=transaction.id,
+                phone=phone,
+                message=(
+                    f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
+                    f"{transaction.amount} {transaction.currency} qarz yozildi. "
+                    "Savollar bo‘lsa, do‘kon bilan bog‘laning."
+                ),
+                status="queued",
+            ))
         domain_id = str(transaction.id)
 
     else:
