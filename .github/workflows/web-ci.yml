@@ -1,5 +1,8 @@
 name: QarzFy V25 web CI
 
+permissions:
+  contents: read
+
 on:
   push:
     branches:
