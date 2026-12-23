@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashEntry, CashSummary, Client, ClientTransaction, currencyMoney, money, Product, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashEntry, CashSummary, Client, ClientTransaction, currencyMoney, money, Product, Member, MemberPermissions, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -28,6 +28,19 @@ export default function App() {
   const [cash, setCash] = useState<CashSummary | null>(null);
   const [cashEntries, setCashEntries] = useState<CashEntry[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [memberName, setMemberName] = useState("");
+  const [memberPhone, setMemberPhone] = useState("");
+  const [memberPassword, setMemberPassword] = useState("");
+  const [memberRole, setMemberRole] = useState("cashier");
+  const [selectedMemberId, setSelectedMemberId] = useState("");
+  const [memberPermissions, setMemberPermissions] = useState<MemberPermissions>({});
+  const permissionOptions = [
+    ["view_customers","Mijozlarni ko‘rish"],["add_customer","Mijoz qo‘shish"],["create_debt","Qarz yozish"],
+    ["view_debts","Qarzlarni ko‘rish"],["accept_payment","To‘lov qabul qilish"],["view_payments","To‘lovlarni ko‘rish"],
+    ["cash_operations","Kassa amaliyotlari"],["view_reports","Hisobotlarni ko‘rish"],["view_products","Omborni ko‘rish"],
+    ["manage_products","Mahsulotlarni boshqarish"],["view_employees","Xodimlarni ko‘rish"],["manage_employees","Xodimlarni boshqarish"]
+  ] as const;
   const [productName, setProductName] = useState("");
   const [productSku, setProductSku] = useState("");
   const [productUnit, setProductUnit] = useState("dona");
@@ -48,11 +61,11 @@ export default function App() {
   const [notice, setNotice] = useState("");
 
   async function loadDashboard(current: Session) {
-    const [c, k, entries, inventory] = await Promise.all([
+    const [c, k, entries, inventory, team] = await Promise.all([
       api.clients(current.access_token),
-      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),\n      canUseCash(current.role) ? api.cashEntries(current.access_token) : Promise.resolve([]),\n      canManage(current.role) ? api.products(current.access_token) : Promise.resolve([]),
+      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),\n      canUseCash(current.role) ? api.cashEntries(current.access_token) : Promise.resolve([]),\n      canManage(current.role) ? api.products(current.access_token) : Promise.resolve([]),\n      canManage(current.role) ? api.members(current.access_token) : Promise.resolve([]),
     ]);
-    setClients(c); setCash(k); setCashEntries(entries); setProducts(inventory);
+    setClients(c); setCash(k); setCashEntries(entries); setProducts(inventory); setMembers(team);
     if (canManage(current.role)) {
       try { setArchivedClients(await api.archivedClients(current.access_token)); }
       catch { setArchivedClients([]); }
@@ -183,6 +196,43 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  async function addMember(event: FormEvent) {
+    event.preventDefault(); if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.createMember(session.access_token, { phone: memberPhone, full_name: memberName, password: memberPassword, role: memberRole, permissions: memberPermissions });
+      setMemberName(""); setMemberPhone(""); setMemberPassword(""); setMemberPermissions({});
+      await loadDashboard(session); setNotice("Xodim hisobi yaratildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleMemberBlock(member: Member) {
+    if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.setMemberBlocked(session.access_token, member.id, !member.is_blocked);
+      await loadDashboard(session); setNotice(member.is_blocked ? "Xodim qayta faollashtirildi." : "Xodim bloklandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  function selectMemberForPermissions(member: Member) {
+    setSelectedMemberId(member.id);
+    try { setMemberPermissions(JSON.parse(member.permissions || "{}") as MemberPermissions); }
+    catch { setMemberPermissions({}); }
+  }
+
+  async function saveMemberPermissions() {
+    if (!session || !selectedMemberId) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.updateMemberPermissions(session.access_token, selectedMemberId, memberPermissions);
+      await loadDashboard(session); setNotice("Xodim ruxsatlari yangilandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   function logout() {
     sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null);
   }
@@ -248,6 +298,23 @@ export default function App() {
         {canUseCash(session.role) && <div className="panel">
           <p className="eyebrow">KASSA JURNALI</p><h2>Oxirgi kirim-chiqimlar</h2>
           <div className="history-list">{cashEntries.length===0?<p className="empty">Kassa yozuvlari mavjud emas.</p>:cashEntries.slice(0,12).map(entry=><div className="history-row" key={entry.id}><span>{entry.category} · {entry.currency}</span><b className={entry.direction==="in"?"payment":"debt"}>{entry.direction==="in"?"+":"−"} {currencyMoney(entry.amount,entry.currency)}</b></div>)}</div>
+        </div>}
+        {canManage(session.role) && <div className="panel">
+          <p className="eyebrow">JAMOA</p><h2>Xodimlar boshqaruvi</h2>
+          <form className="stack" onSubmit={addMember}>
+            <label>F.I.Sh<input required minLength={2} value={memberName} onChange={e=>setMemberName(e.target.value)} placeholder="Xodim ismi" /></label>
+            <label>Telefon<input required value={memberPhone} onChange={e=>setMemberPhone(e.target.value)} placeholder="+998..." /></label>
+            <label>Vaqtinchalik parol<input required type="password" minLength={10} value={memberPassword} onChange={e=>setMemberPassword(e.target.value)} placeholder="Kamida 10 belgi" /></label>
+            <label>Lavozim<select value={memberRole} onChange={e=>setMemberRole(e.target.value)}><option value="cashier">Kassir</option><option value="manager">Menejer</option><option value="employee">Xodim</option></select></label>
+            <p className="muted">Boshlang‘ich ruxsatlar (ixtiyoriy):</p>
+            <div className="permission-grid">{permissionOptions.map(([key,label])=><label className="permission-option" key={key}><input type="checkbox" checked={memberPermissions[key]===true} onChange={e=>setMemberPermissions(v=>({...v,[key]:e.target.checked}))} />{label}</label>)}</div>
+            <button className="primary" disabled={busy}>Xodim qo‘shish</button>
+          </form>
+          <div className="client-list">{members.length===0?<p className="empty">Xodimlar topilmadi.</p>:members.map(member=><div className="client-entry" key={member.id}>
+            <div className="client-row"><div className="client-main"><strong>{member.full_name}</strong><small>{member.phone} · {member.role} · {member.is_blocked?"Bloklangan":"Faol"}</small></div></div>
+            <div className="client-actions"><button className="mini-button" onClick={()=>selectMemberForPermissions(member)}>Ruxsatlar</button><button className="mini-button danger" disabled={busy || member.role==="owner"} onClick={()=>toggleMemberBlock(member)}>{member.is_blocked?"Faollashtirish":"Bloklash"}</button></div>
+          </div>)}</div>
+          {selectedMemberId && <div className="permission-editor"><strong>Xodim ruxsatlari</strong><div className="permission-grid">{permissionOptions.map(([key,label])=><label className="permission-option" key={key}><input type="checkbox" checked={memberPermissions[key]===true} onChange={e=>setMemberPermissions(v=>({...v,[key]:e.target.checked}))} />{label}</label>)}</div><button className="primary" disabled={busy} onClick={saveMemberPermissions}>Ruxsatlarni saqlash</button></div>}
         </div>}
         {canManage(session.role) && <div className="panel">
           <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
