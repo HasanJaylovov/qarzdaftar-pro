@@ -237,8 +237,11 @@ async def retry_job(
     )
     if job is None:
         raise HTTPException(status_code=404, detail="SMS job not found")
-    if job.status not in {"failed", "processing"}:
-        raise HTTPException(status_code=409, detail="Only failed or stuck SMS jobs can be retried")
+    stale_before = datetime.now(timezone.utc) - timedelta(minutes=5)
+    if job.status != "failed" and not (
+        job.status == "processing" and job.locked_at is not None and job.locked_at < stale_before
+    ):
+        raise HTTPException(status_code=409, detail="Only failed or stale SMS jobs can be retried")
     job.status = "queued"
     job.last_error = None
     job.locked_at = None
