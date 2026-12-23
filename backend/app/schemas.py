@@ -45,6 +45,8 @@ class MemberRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
     user_id: UUID
+    full_name: str
+    phone: str
     role: str
     is_blocked: bool
     permissions: str
@@ -52,3 +54,7 @@ class MemberRead(BaseModel):
 
 class MemberBlockUpdate(BaseModel):
     is_blocked: bool
+
+
+class MemberPermissionsUpdate(BaseModel):
+    permissions: dict[str, bool]
