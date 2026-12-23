@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.db import engine
 from app.routers.auth import router as auth_router
 from app.routers.cash import router as cash_router
+from app.routers.cash_registers import router as cash_registers_router
 from app.routers.clients import router as clients_router
 from app.routers.inventory import router as inventory_router
 from app.routers.members import router as members_router
@@ -27,6 +28,7 @@ app.include_router(members_router, prefix=settings.api_v1_prefix)
 app.include_router(transactions_router, prefix=settings.api_v1_prefix)
 app.include_router(inventory_router, prefix=settings.api_v1_prefix)
 app.include_router(cash_router, prefix=settings.api_v1_prefix)
+app.include_router(cash_registers_router, prefix=settings.api_v1_prefix)
 app.include_router(reports_router, prefix=settings.api_v1_prefix)
 app.include_router(sync_router, prefix=settings.api_v1_prefix)
 

@@ -65,6 +65,7 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
         _optional_text(payload, "occurred_at", max_length=40)
         _optional_text(payload, "payment_type", max_length=80)
         _optional_text(payload, "creator_label", max_length=160)
+        _optional_text(payload, "register_id", max_length=36)
     elif entity_type == "employee":
         _required_text(payload, "name", max_length=160)
         _required_text(payload, "role", max_length=80)

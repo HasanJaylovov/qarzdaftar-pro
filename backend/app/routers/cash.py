@@ -1,12 +1,14 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 import json
-from fastapi import APIRouter, Depends, status
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.db import get_db
-from app.models import AuditLog, CashEntry, Store
+from app.models import AuditLog, CashEntry, CashRegister, Store
 from app.tenancy import TenantContext, require_permission
 
 router = APIRouter(prefix="/cash", tags=["cash"])
@@ -14,6 +16,7 @@ router = APIRouter(prefix="/cash", tags=["cash"])
 
 class CashEntryCreate(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    register_id: UUID | None = None
     currency: str | None = Field(default=None, pattern="^(UZS|USD)$")
     direction: str = Field(pattern="^(in|out)$")
     category: str = Field(min_length=2, max_length=80)
@@ -23,6 +26,7 @@ class CashEntryCreate(BaseModel):
 class CashEntryRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+    register_id: UUID
     amount: Decimal
     currency: str
     direction: str
@@ -38,7 +42,6 @@ class CashCurrencyTotals(BaseModel):
 
 
 class CashSummary(BaseModel):
-    # Scalar totals are for the store's configured base currency only.
     total_in: Decimal
     total_out: Decimal
     balance: Decimal
@@ -47,20 +50,27 @@ class CashSummary(BaseModel):
 
 @router.get("/summary", response_model=CashSummary)
 async def cash_summary(
+    register_id: UUID | None = Query(default=None),
     ctx: TenantContext = Depends(require_permission("cash_operations", default_roles=("manager", "cashier"))),
     db: AsyncSession = Depends(get_db),
 ):
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
     base_currency = store.currency if store else "UZS"
-    result = await db.execute(
-        select(
-            CashEntry.currency,
-            func.coalesce(func.sum(case((CashEntry.direction == "in", CashEntry.amount), else_=0)), 0),
-            func.coalesce(func.sum(case((CashEntry.direction == "out", CashEntry.amount), else_=0)), 0),
-        )
-        .where(CashEntry.store_id == ctx.store_id)
-        .group_by(CashEntry.currency)
-    )
+    statement = select(
+        CashEntry.currency,
+        func.coalesce(func.sum(case((CashEntry.direction == "in", CashEntry.amount), else_=0)), 0),
+        func.coalesce(func.sum(case((CashEntry.direction == "out", CashEntry.amount), else_=0)), 0),
+    ).where(CashEntry.store_id == ctx.store_id)
+    if register_id is not None:
+        register = await db.scalar(select(CashRegister).where(
+            CashRegister.id == register_id,
+            CashRegister.store_id == ctx.store_id,
+            CashRegister.is_active.is_(True),
+        ))
+        if register is None:
+            raise HTTPException(status_code=404, detail="Kassa topilmadi yoki faol emas")
+        statement = statement.where(CashEntry.register_id == register_id)
+    result = await db.execute(statement.group_by(CashEntry.currency))
     totals = []
     for currency, incoming_value, outgoing_value in result.all():
         incoming, outgoing = Decimal(incoming_value), Decimal(outgoing_value)
@@ -80,13 +90,14 @@ async def cash_summary(
 
 @router.get("/entries", response_model=list[CashEntryRead])
 async def list_cash_entries(
+    register_id: UUID | None = Query(default=None),
     ctx: TenantContext = Depends(require_permission("cash_operations", default_roles=("manager", "cashier"))),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.scalars(
-        select(CashEntry).where(CashEntry.store_id == ctx.store_id)
-        .order_by(CashEntry.created_at.desc()).limit(500)
-    )
+    statement = select(CashEntry).where(CashEntry.store_id == ctx.store_id)
+    if register_id is not None:
+        statement = statement.where(CashEntry.register_id == register_id)
+    result = await db.scalars(statement.order_by(CashEntry.created_at.desc()).limit(500))
     return result.all()
 
 
@@ -98,10 +109,24 @@ async def create_cash_entry(
 ):
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
     currency = payload.currency or (store.currency if store else "UZS")
+    if payload.register_id is not None:
+        register = await db.scalar(select(CashRegister).where(
+            CashRegister.id == payload.register_id,
+            CashRegister.store_id == ctx.store_id,
+            CashRegister.is_active.is_(True),
+        ))
+    else:
+        register = await db.scalar(select(CashRegister).where(
+            CashRegister.store_id == ctx.store_id,
+            CashRegister.is_default.is_(True),
+            CashRegister.is_active.is_(True),
+        ))
+    if register is None:
+        raise HTTPException(status_code=400, detail="Faol kassa tanlanmagan")
     entry_id = uuid4()
     entry = CashEntry(
-        id=entry_id, store_id=ctx.store_id, amount=payload.amount,
-        currency=currency, direction=payload.direction,
+        id=entry_id, store_id=ctx.store_id, register_id=register.id,
+        amount=payload.amount, currency=currency, direction=payload.direction,
         category=payload.category.strip(), note=payload.note, created_by=ctx.user_id,
     )
     db.add(entry)
@@ -109,7 +134,7 @@ async def create_cash_entry(
         store_id=ctx.store_id, actor_user_id=ctx.user_id,
         action=f"cash.{payload.direction}", entity_type="cash_entry",
         entity_id=str(entry_id),
-        details=json.dumps({"category": payload.category, "currency": currency}),
+        details=json.dumps({"category": payload.category, "currency": currency, "register_id": str(register.id)}),
     ))
     await db.commit()
     await db.refresh(entry)

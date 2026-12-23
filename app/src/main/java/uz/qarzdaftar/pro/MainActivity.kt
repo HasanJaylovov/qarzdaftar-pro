@@ -276,6 +276,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
         if (localId.isBlank()) return
+        if (entityType == "cash_entry" && !payload.has("register_id")) {
+            val selectedRegister = ctx.getSharedPreferences("qarzfy_v25_cash_register", Context.MODE_PRIVATE)
+                .getString("selected_register_id", null)
+            if (!selectedRegister.isNullOrBlank()) payload.put("register_id", selectedRegister)
+        }
 
         // Mutable records are coalesced while still pending; financial entries remain append-only.
         if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
@@ -4737,6 +4742,115 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
+
+    private fun openOnlineCashRegisters() {
+        val repository = V25AuthRepository(this)
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val session = repository.currentSession()
+                if (session != null) {
+                    showOnlineCashRegisters(session)
+                    return@launch
+                }
+                val form = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(22, 8, 22, 4)
+                }
+                val phone = EditText(this@MainActivity).apply {
+                    hint = "V25 telefon raqami"
+                    inputType = android.text.InputType.TYPE_CLASS_PHONE
+                }
+                val password = EditText(this@MainActivity).apply {
+                    hint = "V25 parol"
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                form.addView(phone)
+                form.addView(password)
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("QarzFy V25 — onlayn kirish")
+                    .setMessage("Bu alohida V25 sessiyasi. Eski ilova hisobingiz o‘zgarmaydi.")
+                    .setView(form)
+                    .setNegativeButton("Bekor qilish", null)
+                    .setPositiveButton("Kirish") { _, _ ->
+                        CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                when (val result = repository.login(phone.text.toString(), password.text.toString())) {
+                                    is V25AuthClient.LoginResult.Authenticated -> showOnlineCashRegisters(result.session)
+                                    is V25AuthClient.LoginResult.SelectStore -> {
+                                        val choices = result.stores
+                                        AlertDialog.Builder(this@MainActivity)
+                                            .setTitle("Do‘konni tanlang")
+                                            .setItems(choices.map { it.storeName + " · " + it.role }.toTypedArray()) { _, index ->
+                                                CoroutineScope(Dispatchers.Main).launch {
+                                                    try {
+                                                        val chosen = repository.login(phone.text.toString(), password.text.toString(), choices[index].storeId)
+                                                        if (chosen is V25AuthClient.LoginResult.Authenticated) showOnlineCashRegisters(chosen.session)
+                                                    } catch (e: Exception) {
+                                                        Toast.makeText(this@MainActivity, e.message ?: "Kirish xatosi", Toast.LENGTH_LONG).show()
+                                                    }
+                                                }
+                                            }.setNegativeButton("Bekor qilish", null).show()
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Toast.makeText(this@MainActivity, e.message ?: "V25 serveriga ulanib bo‘lmadi", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.show()
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, e.message ?: "Sessiyani tekshirib bo‘lmadi", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showOnlineCashRegisters(session: V25AuthClient.Session) {
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val client = V25CashRegisterClient()
+                val registers = withContext(Dispatchers.IO) { client.list(session.accessToken) }
+                val labels = registers.map {
+                    (if (it.isActive) "● " else "○ ") + it.name + (if (it.isDefault) " · Asosiy" else "") + (if (it.isActive) "" else " · Yopiq")
+                }.toTypedArray()
+                val builder = AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Onlayn kassani tanlang")
+                    .setItems(labels) { _, index ->
+                        val chosen = registers[index]
+                        if (chosen.isActive) {
+                            getSharedPreferences("qarzfy_v25_cash_register", Context.MODE_PRIVATE)
+                                .edit().putString("selected_register_id", chosen.id).apply()
+                            Toast.makeText(this@MainActivity, "Tanlandi: " + chosen.name, Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Yopiq kassani tanlab bo‘lmaydi.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    .setNegativeButton("Yopish", null)
+                if (session.role == "owner") {
+                    builder.setPositiveButton("＋ Kassa qo‘shish") { _, _ ->
+                        val input = EditText(this@MainActivity).apply { hint = "Masalan: 2-kassa" }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Yangi kassa nomi")
+                            .setView(input)
+                            .setNegativeButton("Bekor qilish", null)
+                            .setPositiveButton("Saqlash") { _, _ ->
+                                val name = input.text.toString().trim()
+                                CoroutineScope(Dispatchers.Main).launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { client.create(session.accessToken, name) }
+                                        showOnlineCashRegisters(session)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(this@MainActivity, e.message ?: "Kassa yaratilmadi", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }.show()
+                    }
+                }
+                builder.show()
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, e.message ?: "Kassalarni yuklab bo‘lmadi", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     // ==================== TAB 4: PROFIL EKRANI (RASMDAGI 7-EKRAN) ====================
     private fun buildProfilTab(): View {
         val scroll = ScrollView(this)
@@ -4792,6 +4906,7 @@ class MainActivity : AppCompatActivity() {
 
         // Rasmdagi 7-ekran menyulari: Hisob ma'lumotlari, Xavfsizlik, Bildirishnomalar, Dastur haqida, Sozlamalar
         val menuItems = listOf(
+            "🏪   Onlayn kassalarni boshqarish" to { openOnlineCashRegisters() },
             "🪪   Hisob ma'lumotlari" to { openBusinessInfoDialog() },
             "🛡️   Xavfsizlik (6-xonali PIN, Face ID, Avto-Lock)" to { showPinAndBiometricSettingsDialog() },
             "🔔   Bildirishnomalar va Avto-SMS" to { showNotificationsSheet() },

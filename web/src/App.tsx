@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashSummary, Client, money, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashRegister, CashSummary, Client, money, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -22,6 +22,9 @@ export default function App() {
   const [clients, setClients] = useState<Client[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [cash, setCash] = useState<CashSummary | null>(null);
+  const [cashRegisters, setCashRegisters] = useState<CashRegister[]>([]);
+  const [selectedRegisterId, setSelectedRegisterId] = useState("");
+  const [newRegisterName, setNewRegisterName] = useState("");
   const [clientName, setClientName] = useState("");
   const [clientPhone, setClientPhone] = useState("");
   const [cashAmount, setCashAmount] = useState("");
@@ -35,11 +38,18 @@ export default function App() {
   const [notice, setNotice] = useState("");
 
   async function loadDashboard(current: Session) {
-    const [c, k] = await Promise.all([
+    const [c, registers] = await Promise.all([
       api.clients(current.access_token),
-      canUseCash(current.role) ? api.cash(current.access_token) : Promise.resolve(null),
+      canUseCash(current.role) ? api.cashRegisters(current.access_token) : Promise.resolve([]),
     ]);
-    setClients(c); setCash(k);
+    const activeRegisters = registers.filter(r => r.is_active);
+    const chosen = activeRegisters.some(r => r.id === selectedRegisterId)
+      ? selectedRegisterId
+      : (activeRegisters.find(r => r.is_default)?.id || activeRegisters[0]?.id || "");
+    setClients(c);
+    setCashRegisters(registers);
+    setSelectedRegisterId(chosen);
+    setCash(canUseCash(current.role) && chosen ? await api.cash(current.access_token, chosen) : null);
     if (canManage(current.role)) setSummary(await api.summary(current.access_token));
     else setSummary(null);
     if (!transactionClient && c.length) setTransactionClient(c[0].id);
@@ -93,10 +103,24 @@ export default function App() {
     event.preventDefault(); if (!session) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await api.addCash(session.access_token, { amount: Number(cashAmount), direction: cashDirection, category: cashCategory });
+      await api.addCash(session.access_token, { amount: Number(cashAmount), register_id: selectedRegisterId || undefined, direction: cashDirection, category: cashCategory });
       setCashAmount(""); setCashCategory("Savdo"); await loadDashboard(session); setNotice("Kassa amaliyoti saqlandi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
+  }
+
+  async function addCashRegister(event: FormEvent) {
+    event.preventDefault(); if (!session || !newRegisterName.trim()) return;
+    setBusy(true); setError(""); setNotice("");
+    try { const created = await api.createCashRegister(session.access_token, { name: newRegisterName.trim() }); setNewRegisterName(""); await loadDashboard(session); setSelectedRegisterId(created.id); setCash(await api.cash(session.access_token, created.id)); setNotice("Yangi kassa qo‘shildi."); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
+
+  async function toggleCashRegister(register: CashRegister) {
+    if (!session || register.is_default) return;
+    setBusy(true); setError(""); setNotice("");
+    try { await api.updateCashRegister(session.access_token, register.id, { is_active: !register.is_active }); await loadDashboard(session); setNotice(register.is_active ? "Kassa vaqtincha yopildi." : "Kassa qayta faollashtirildi."); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
   async function addTransaction(event: FormEvent) {
@@ -112,7 +136,7 @@ export default function App() {
   }
 
   function logout() {
-    sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null);
+    sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null); setCashRegisters([]); setSelectedRegisterId("");
   }
 
   if (!session) return <main className="auth-shell">
@@ -156,7 +180,12 @@ export default function App() {
             <button className="primary" disabled={busy || !clients.length}>Saqlash</button>
           </form>
         </div>}
-        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSA</p><h2>Kirim / chiqim</h2>
+        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSALAR</p><h2>Kassalarni boshqarish</h2>
+          <label>Faol kassa<select value={selectedRegisterId} onChange={async e=>{ const id=e.target.value; setSelectedRegisterId(id); if(session && id) setCash(await api.cash(session.access_token,id)); }}><option value="">Kassani tanlang</option>{cashRegisters.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name}{r.is_default?" · Asosiy":""}</option>)}</select></label>
+          {session.role === "owner" && <form className="inline-form" onSubmit={addCashRegister}><input required minLength={2} value={newRegisterName} onChange={e=>setNewRegisterName(e.target.value)} placeholder="Yangi kassa nomi" /><button className="primary" disabled={busy}>Kassa qo‘shish</button></form>}
+          <div className="history-list">{cashRegisters.map(r=><div className="history-row" key={r.id}><span>{r.name}{r.is_default?" · Asosiy":""}{!r.is_active?" · Faol emas":""}</span>{session.role==="owner" && !r.is_default && <button className="mini-button" disabled={busy} onClick={()=>toggleCashRegister(r)}>{r.is_active?"Yopish":"Faollashtirish"}</button>}</div>)}</div>
+        </div>}
+        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSA AMALIYOTI</p><h2>Kirim / chiqim</h2>
           <form className="stack" onSubmit={addCash}>
             <div className="segmented"><button type="button" className={cashDirection==="in"?"selected":""} onClick={()=>setCashDirection("in")}>Kirim</button><button type="button" className={cashDirection==="out"?"selected":""} onClick={()=>setCashDirection("out")}>Chiqim</button></div>
             <label>Miqdor<input required type="number" min="0.01" step="0.01" value={cashAmount} onChange={e=>setCashAmount(e.target.value)} placeholder="100000" /></label>
