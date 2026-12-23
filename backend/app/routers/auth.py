@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db import get_db
-from app.models import Membership, Role, Store, User
+from app.models import CashRegister, Membership, Role, Store, User
 from app.schemas import AuthResponse, LoginRequest, OwnerRegister, StoreChoice
 from app.security import DUMMY_HASH, create_access_token, hash_password, verify_password
 from app.services.legacy_admin import (
@@ -162,6 +162,7 @@ async def register_owner(payload: OwnerRegister, db: AsyncSession = Depends(get_
         await db.flush()
         membership = Membership(store_id=store.id, user_id=user.id, role=Role.owner)
         db.add(membership)
+        db.add(CashRegister(store_id=store.id, name="Asosiy kassa", is_default=True, is_active=True, created_by=user.id))
         await db.commit()
         await db.refresh(user)
         await db.refresh(membership)
