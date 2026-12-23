@@ -17,7 +17,11 @@ class V25SmsGatewayClient(
         return JSONObject(response).getString("gateway_token")
     }
 
-    fun revoke(accessToken: String) {\n        request("/api/v1/sms/gateway/revoke", "POST", accessToken = accessToken)\n    }\n\n    fun fetchJobs(gatewayToken: String): List<OwnerSmsJob> {
+    fun revoke(accessToken: String) {
+        request("/api/v1/sms/gateway/revoke", "POST", accessToken = accessToken)
+    }
+
+    fun fetchJobs(gatewayToken: String): List<OwnerSmsJob> {
         val response = request("/api/v1/sms/gateway/jobs?limit=10", "GET", gatewayToken = gatewayToken)
         val array = JSONArray(response)
         return (0 until array.length()).map { index ->
