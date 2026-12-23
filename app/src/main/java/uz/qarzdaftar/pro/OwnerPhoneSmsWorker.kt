@@ -26,7 +26,11 @@ class OwnerPhoneSmsWorker(
         val client = V25SmsGatewayClient()
         val jobs = try {
             client.fetchJobs(token)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            if (error is SmsGatewayApiException && error.statusCode in 401..403) {
+                tokens.clear()
+                return Result.success()
+            }
             return Result.retry()
         }
 
@@ -57,9 +61,17 @@ class OwnerPhoneSmsWorker(
                 tokens.markSent(job.id)
                 client.report(token, job.id, sent = true)
             } catch (error: Exception) {
+                if (error is SmsGatewayApiException && error.statusCode in 401..403) {
+                    tokens.clear()
+                    return Result.success()
+                }
                 try {
                     client.report(token, job.id, sent = false, error = error.message ?: "SMS yuborishda xatolik")
-                } catch (_: Exception) {
+                } catch (reportError: Exception) {
+                    if (reportError is SmsGatewayApiException && reportError.statusCode in 401..403) {
+                        tokens.clear()
+                        return Result.success()
+                    }
                     return Result.retry()
                 }
             }
