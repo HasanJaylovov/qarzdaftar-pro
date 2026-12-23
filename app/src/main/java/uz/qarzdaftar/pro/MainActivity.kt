@@ -1176,6 +1176,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
+            OwnerPhoneSmsScheduler.start(this)
+        }
         startPeriodicRemoteAdminSync()
         syncWithRemoteAdminServer(forceUiRefresh = false)
         try {
