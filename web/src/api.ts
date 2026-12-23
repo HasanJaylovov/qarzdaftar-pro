@@ -4,7 +4,7 @@ export type AuthResult = { access_token: string; token_type: string; expires_in:
 export type StoreChoice = { store_id: string; store_name: string; role: string };
 export type Client = { id: string; name: string; phone: string | null; note: string | null; total_debt: string; total_payments: string; outstanding_balance: string; currency_totals: { currency: string; total_debt: string; total_payments: string; outstanding_balance: string }[] };
 export type ClientTransaction = { id: string; amount: string; currency: string; kind: "debt" | "payment"; note: string | null; created_at: string };
-export type Summary = { clients_count: number; total_debt: string; total_payments: string; outstanding_balance: string };
+export type Summary = { clients_count: number; total_debt: string; total_payments: string; outstanding_balance: string; currency_totals: { currency: string; total_debt: string; total_payments: string; outstanding_balance: string }[] };
 export type CashSummary = { total_in: string; total_out: string; balance: string };
 
 async function request<T>(path: string, token?: string, init: RequestInit = {}): Promise<T> {
