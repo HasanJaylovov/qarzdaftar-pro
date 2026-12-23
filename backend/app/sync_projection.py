@@ -1,13 +1,13 @@
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     AuditLog, CashEntry, CashRegister, Client, ClientOpeningBalance, Employee, SmsOutbox,
-    FinancialTransaction, Product,
+    FinancialTransaction, Product, Store,
 )
 
 
