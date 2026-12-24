@@ -426,7 +426,7 @@ export default function App() {
         <div className="panel-heading"><div><p className="eyebrow">POINT OF SALE</p><h2>Tezkor savdo</h2></div><span className="count">{posCart.length} tur</span></div>
         <div className="pos-layout">
           <div className="pos-products">
-            <input value={posSearch} onChange={e=>setPosSearch(e.target.value)} placeholder="Mahsulot nomi yoki SKU / shtrix-kod..." />
+            <input value={posSearch} onChange={e=>setPosSearch(e.target.value)} placeholder="Mahsulot nomi yoki SKU / shtrix-kod..." onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const q=posSearch.trim().toLowerCase();const found=products.find(p=>p.is_active && (p.barcode||"").toLowerCase()===q);if(found)addToPosCart(found);}}} />
             <div className="pos-product-grid">{products.filter(p=>p.is_active && (p.name.toLowerCase().includes(posSearch.toLowerCase()) || (p.sku||"").toLowerCase().includes(posSearch.toLowerCase()) || (p.barcode||"").toLowerCase().includes(posSearch.toLowerCase()))).map(product=>
               <button type="button" className="pos-product" key={product.id} disabled={Number(product.quantity)<=0 || busy} onClick={()=>addToPosCart(product)}>
                 <strong>{product.name}</strong><span>{money(product.sale_price)}</span><small>Qoldiq: {product.quantity} {product.unit} · {product.barcode||product.sku||"Kod yo‘q"}</small>
