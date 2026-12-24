@@ -50,3 +50,8 @@ input{width:100%;border:1px solid #2b3d50;background:#0d1725;color:#f2f7fb;borde
 .dashboard[data-view="cash"] .panel[data-module="cash"]{max-width:100%}
 .dashboard[data-view="home"] .metric-grid{margin-bottom:20px}
 @media(max-width:700px){.module-nav{position:relative;top:auto;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding:8px}.module-nav button{padding:10px 12px;font-size:12px}.module-nav button span{display:inline}.dashboard:not([data-view="home"]) .content-grid{display:block}.dashboard:not([data-view="home"]) .panel{margin-bottom:14px}}
+
+.dashboard[data-view="reports"] .panel[data-module="reports"]{display:block}
+.dashboard[data-view="reports"] .panel[data-module="reports"] .report-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.dashboard[data-view="reports"] .report-currency{margin:18px 0 0}
+@media(max-width:800px){.dashboard[data-view="reports"] .panel[data-module="reports"] .report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
