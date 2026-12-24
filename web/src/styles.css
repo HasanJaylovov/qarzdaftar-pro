@@ -28,3 +28,25 @@ input{width:100%;border:1px solid #2b3d50;background:#0d1725;color:#f2f7fb;borde
 .permission-option input { width: auto; min-width: 16px; }
 .permission-editor { border-top: 1px solid rgba(148,163,184,.18); margin-top: 16px; padding-top: 14px; }
 @media (max-width: 640px) { .permission-grid { grid-template-columns: 1fr; } }
+
+
+/* QarzFy modular workspace navigation */
+.module-nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px;margin:0 0 20px;border:1px solid #24364a;border-radius:16px;background:#101b2a;position:sticky;top:0;z-index:20;backdrop-filter:blur(14px)}
+.module-nav button{display:flex;align-items:center;gap:9px;border:1px solid transparent;border-radius:11px;background:transparent;color:#a9bac9;padding:11px 15px;font-size:13px;font-weight:700;white-space:nowrap;transition:background .18s,border-color .18s,color .18s}
+.module-nav button:hover{background:#1b2c3d;color:#eef5fa}
+.module-nav button.active{background:#263b4b;border-color:#54733e;color:#c8f28f;box-shadow:inset 0 0 0 1px #b6ed7020}
+.module-nav button:first-letter{font-size:17px}
+.dashboard[data-view="home"] .content-grid{display:none}
+.dashboard:not([data-view="home"]) .metric-grid,.dashboard:not([data-view="home"]) .currency-summary{display:none}
+.dashboard:not([data-view="home"]) .content-grid{grid-template-columns:minmax(0,1fr);margin-top:0}
+.dashboard:not([data-view="home"]) .side-stack{display:contents}
+.dashboard .panel[data-module]{display:none}
+.dashboard[data-view="clients"] .panel[data-module="clients"],
+.dashboard[data-view="debts"] .panel[data-module="debts"],
+.dashboard[data-view="cash"] .panel[data-module="cash"],
+.dashboard[data-view="sms"] .panel[data-module="sms"],
+.dashboard[data-view="team"] .panel[data-module="team"],
+.dashboard[data-view="stock"] .panel[data-module="stock"]{display:block}
+.dashboard[data-view="cash"] .panel[data-module="cash"]{max-width:100%}
+.dashboard[data-view="home"] .metric-grid{margin-bottom:20px}
+@media(max-width:700px){.module-nav{position:relative;top:auto;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding:8px}.module-nav button{padding:10px 12px;font-size:12px}.module-nav button span{display:inline}.dashboard:not([data-view="home"]) .content-grid{display:block}.dashboard:not([data-view="home"]) .panel{margin-bottom:14px}}
