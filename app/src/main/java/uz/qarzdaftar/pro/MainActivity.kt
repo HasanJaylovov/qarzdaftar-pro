@@ -1048,7 +1048,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         date: String,
         dueDate: String,
         status: String,
-        isSupplier: Boolean
+        isSupplier: Boolean,
+        smsEnabled: Boolean = true
     ) {
         val cleanName = personName.trim()
         if (cleanName.isEmpty()) return
@@ -1076,7 +1077,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("is_supplier", supFlag)
         }
         db.insert("transactions", null, cv)
-        enqueueTransactionSync(db, finalTxId)
+        enqueueTransactionSync(db, finalTxId, smsEnabled = smsEnabled)
     
         }
 }
@@ -6140,7 +6141,7 @@ class MainActivity : AppCompatActivity() {
                         cleanNote = rawDesc.substringBefore("(Muddat:").trim()
                     }
                     if (pName.isNotEmpty() && amt != 0L && !pName.equals("Mijoz ismi", ignoreCase = true)) {
-                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, cleanNote, date, dueDate, st, false)
+                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, cleanNote, date, dueDate, st, false, smsEnabled = false)
                     }
                 }
             }
@@ -6176,7 +6177,7 @@ class MainActivity : AppCompatActivity() {
                     val desc = row.getOrNull(7)?.trim() ?: ""
                     val st = row.getOrNull(8)?.trim() ?: "Faol"
                     if (pName.isNotEmpty() && amt != 0L) {
-                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, desc, date, "", st, true)
+                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, desc, date, "", st, true, smsEnabled = false)
                     }
                 }
             }
