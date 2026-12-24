@@ -6073,13 +6073,7 @@ class MainActivity : AppCompatActivity() {
             zis.close()
 
             val ssBytes = allEntries["xl/sharedStrings.xml"]
-            if (ssBytes != null) {
-                val ssXml = String(ssBytes, Charsets.UTF_8)
-                val matcher = java.util.regex.Pattern.compile("<t[^>]*>(.*?)</t>", java.util.regex.Pattern.DOTALL).matcher(ssXml)
-                while (matcher.find()) {
-                    sharedStrings.add(xmlUnescape(matcher.group(1) ?: ""))
-                }
-            }
+            if (ssBytes != null) sharedStrings.addAll(parseSharedStringsXml(ssBytes))
 
             val wbBytes = allEntries["xl/workbook.xml"]
             val sheetNames = mutableListOf<String>()
@@ -6970,6 +6964,34 @@ $sheetsXml  </sheets>
             else break
         }
         return col - 1
+    }
+
+    private fun parseSharedStringsXml(bytes: ByteArray): List<String> {
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+        val result = mutableListOf<String>()
+        var event = parser.eventType
+        var insideItem = false
+        var insideText = false
+        var itemText = StringBuilder()
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "si" -> { insideItem = true; itemText = StringBuilder() }
+                    "t" -> if (insideItem) insideText = true
+                }
+                XmlPullParser.TEXT -> if (insideItem && insideText) itemText.append(parser.text ?: "")
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "t" -> insideText = false
+                    "si" -> {
+                        result.add(itemText.toString())
+                        insideItem = false
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return result
     }
 
     private fun parseSingleWorksheetXml(sheetBytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
