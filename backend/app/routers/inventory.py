@@ -13,6 +13,7 @@ router = APIRouter(prefix="/products", tags=["inventory"])
 class ProductCreate(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     sku: str | None = Field(default=None, max_length=80)
+    barcode: str | None = Field(default=None, max_length=100)
     unit: str = Field(default="dona", min_length=1, max_length=24)
     quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
     sale_price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
@@ -22,6 +23,7 @@ class ProductRead(BaseModel):
     id: UUID
     name: str
     sku: str | None
+    barcode: str | None
     unit: str
     quantity: Decimal
     sale_price: Decimal
