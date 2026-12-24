@@ -865,7 +865,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (triggerAutoBackup) onDataChangedCallback?.invoke()
 }
 
-    fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean) {
+    fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean, enqueueForSync: Boolean = true) {
         val supFlag = if (isSupplier) 1 else 0
         val db = writableDatabase
         inDatabaseTransaction(db) {
@@ -873,7 +873,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(txId, kind, personName, personPhone, Math.abs(amount), currency, date.ifEmpty { nowStr() }, dueDate, note, status.ifEmpty { "Faol" }, supFlag)
         )
-        enqueueTransactionSync(db, txId)
+        if (enqueueForSync) enqueueTransactionSync(db, txId)
     
         }
 }
@@ -907,14 +907,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             )
         }
         c.close()
-        val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
-        if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
-        savedClient.close()
-
         if (amount > 0) {
             val prefix = if (isSupplier) "ST-" else "D-"
             val txId = prefix + (100000 + Random().nextInt(900000))
-            insertTxDirect(txId, kind, cleanName, phone.trim(), amount, currency, exactTime, dueDate, note, "Faol", isSupplier)
+            // Insert the financial row first, but enqueue it only after the client
+            // snapshot. This keeps opening_balances = current balance - ledger net,
+            // so this new debt/payment is not counted twice on other phones.
+            insertTxDirect(txId, kind, cleanName, phone.trim(), amount, currency, exactTime, dueDate, note, "Faol", isSupplier, enqueueForSync = false)
+            val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
+            if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+            savedClient.close()
+            enqueueTransactionSync(db, txId)
             if (kind == "Kirim") {
                 val catName = if (isSupplier) "Ta'minotchi kirimi: $cleanName" else "Qarz to'lovi: $cleanName"
                 writableDatabase.execSQL(
@@ -927,6 +930,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     .put("currency", currency).put("payment_type", "Naqd").put("date", exactTime)
                     .put("note", note).put("creator_label", "Avto"))
             }
+        } else {
+            // Profile-only edits still need to reach the shared store.
+            val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
+            if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+            savedClient.close()
         }
 
         }
