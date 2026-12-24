@@ -12,6 +12,7 @@ def test_core_api_routes_are_registered():
         "/api/v1/transactions/debt",
         "/api/v1/transactions/payment",
         "/api/v1/products",
+        "/api/v1/pos/sales",
         "/api/v1/cash/entries",
         "/api/v1/cash/summary",
         "/api/v1/reports/summary",
