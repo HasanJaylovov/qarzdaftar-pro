@@ -116,7 +116,10 @@ async def create_sale(
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
     currency = store.currency if store else "UZS"
 
-    if len({item.product_id for item in payload.items}) != len(payload.items):\n        raise HTTPException(status_code=422, detail="Bir mahsulot savatda bir qatorda bo‘lishi kerak")\n\n    product_ids = sorted({item.product_id for item in payload.items}, key=str)
+    if len({item.product_id for item in payload.items}) != len(payload.items):
+        raise HTTPException(status_code=422, detail="Bir mahsulot savatda bir qatorda bo‘lishi kerak")
+
+    product_ids = sorted({item.product_id for item in payload.items}, key=str)
     products = await db.scalars(
         select(Product).where(
             Product.id.in_(product_ids),
