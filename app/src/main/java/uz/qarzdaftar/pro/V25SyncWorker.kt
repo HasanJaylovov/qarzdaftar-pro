@@ -95,6 +95,7 @@ object V25SyncScheduler {
 
     fun kick(context: Context) {
         val request = OneTimeWorkRequestBuilder<V25SyncWorker>()
+            .setInitialDelay(5, TimeUnit.SECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
