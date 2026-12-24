@@ -558,8 +558,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 identityCursor.close()
 
                 if (change.optBoolean("is_deleted", false)) {
-                    if (entityType == "product" && !mappedLocalId.isNullOrBlank()) {
-                        db.delete("products", "id = ?", arrayOf(mappedLocalId))
+                    if (!mappedLocalId.isNullOrBlank()) {
+                        val table = if (entityType == "client") "clients" else "products"
+                        db.delete(table, "id = ?", arrayOf(mappedLocalId))
+                        db.delete(
+                            "sync_local_identity",
+                            "entity_type = ? AND local_row_id = ?",
+                            arrayOf(entityType, mappedLocalId)
+                        )
                     }
                 } else if (entityType == "client") {
                     val values = ContentValues().apply {
