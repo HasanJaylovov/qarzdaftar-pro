@@ -5184,6 +5184,52 @@ class MainActivity : AppCompatActivity() {
             .setTitle(if (connected) "SMS telefoni ulangan" else "Asosiy SMS telefonini ulash")
             .setMessage(message)
             .setNegativeButton("Yopish", null)
+            .setNeutralButton("SMS navbatini tekshirish") { _, _ ->
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        if (tokenStore.loadToken().isNullOrBlank()) {
+                            Toast.makeText(this@MainActivity, "Avval asosiy SMS telefonini ulang.", Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        OwnerPhoneSmsScheduler.start(this@MainActivity)
+                        val jobs = withContext(Dispatchers.IO) {
+                            V25SmsGatewayClient().listOutbox(session.accessToken)
+                        }
+                        val report = if (jobs.length() == 0) {
+                            "SMS navbati bo‘sh."
+                        } else {
+                            (0 until jobs.length()).joinToString("\n\n") { index ->
+                                val item = jobs.getJSONObject(index)
+                                val state = when (item.optString("status")) {
+                                    "sent" -> "Yuborildi"
+                                    "failed" -> "XATOLIK"
+                                    "processing" -> "Yuborilmoqda"
+                                    else -> "Navbatda"
+                                }
+                                buildString {
+                                    append(state)
+                                    append(" · ")
+                                    append(item.optString("phone"))
+                                    append(" · urinish: ")
+                                    append(item.optInt("attempts"))
+                                    val errorText = item.optString("last_error")
+                                    if (errorText.isNotBlank() && errorText != "null") {
+                                        append("\nSabab: ")
+                                        append(errorText)
+                                    }
+                                }
+                            }
+                        }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("SMS yuborish holati")
+                            .setMessage(report)
+                            .setPositiveButton("Yopish", null)
+                            .show()
+                    } catch (error: Exception) {
+                        Toast.makeText(this@MainActivity, error.message ?: "SMS navbatini tekshirib bo‘lmadi", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
         builder.setPositiveButton(if (connected) "Telefonni uzish" else "Ulash") { _, _ ->
             CoroutineScope(Dispatchers.Main).launch {
                 try {
