@@ -10,16 +10,16 @@ import java.net.URL
 /**
  * Isolated QarzFy V25 authentication client.
  *
- * This client targets staging only. It does not read or modify the V24 SQLite database,
- * and it does not start background synchronization.
+ * The API host is selected at build time. The default remains staging until a production
+ * API URL is supplied with -PQARZFY_API_BASE_URL=https://... . This client does not modify V24 data.
  */
 class V25AuthClient(
-    private val baseUrl: String = STAGING_BASE_URL,
+    private val baseUrl: String = DEFAULT_BASE_URL,
     private val connectTimeoutMs: Int = 12_000,
     private val readTimeoutMs: Int = 15_000
 ) {
     companion object {
-        const val STAGING_BASE_URL = "https://qarzfy-v25-api-staging.onrender.com"
+        val DEFAULT_BASE_URL: String = BuildConfig.API_BASE_URL
     }
 
     data class Session(
