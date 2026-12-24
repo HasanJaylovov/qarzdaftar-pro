@@ -559,13 +559,18 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
                 if (change.optBoolean("is_deleted", false)) {
                     if (!mappedLocalId.isNullOrBlank()) {
-                        val table = if (entityType == "client") "clients" else "products"
-                        db.delete(table, "id = ?", arrayOf(mappedLocalId))
-                        db.delete(
-                            "sync_local_identity",
-                            "entity_type = ? AND local_row_id = ?",
-                            arrayOf(entityType, mappedLocalId)
-                        )
+                        if (entityType == "client") {
+                            // Keep the row and identity so pending offline transactions retain their client link.
+                            db.update("clients", ContentValues().apply { put("folder", "Arxiv") },
+                                "id = ?", arrayOf(mappedLocalId))
+                        } else {
+                            db.delete("products", "id = ?", arrayOf(mappedLocalId))
+                            db.delete(
+                                "sync_local_identity",
+                                "entity_type = ? AND local_row_id = ?",
+                                arrayOf(entityType, mappedLocalId)
+                            )
+                        }
                     }
                 } else if (entityType == "client") {
                     val values = ContentValues().apply {
