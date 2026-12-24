@@ -576,11 +576,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         put("due_date", payload.optString("due_date"))
                         put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
                         put("created_at", nowStr())
-                        val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
-                        if (opening.has("UZS")) put("bal_uzs", opening.optDouble("UZS").toLong())
-                        if (opening.has("USD")) put("bal_usd", opening.optDouble("USD"))
                     }
                     val localId = if (mappedLocalId.isNullOrBlank()) {
+                        val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
+                        if (opening.has("UZS")) values.put("bal_uzs", opening.optDouble("UZS").toLong())
+                        if (opening.has("USD")) values.put("bal_usd", opening.optDouble("USD"))
                         db.insertOrThrow("clients", null, values).toString()
                     } else {
                         db.update("clients", values, "id = ?", arrayOf(mappedLocalId))
