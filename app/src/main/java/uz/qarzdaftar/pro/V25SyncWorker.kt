@@ -48,10 +48,26 @@ class V25SyncWorker(
             }
 
             val database = QarzFyDatabase(applicationContext)
-            // Repair stale/zero balance columns on every sync run and after relogin.
-            database.reconcileSyncedClientBalances()
+
+            // Pull and commit incoming changes immediately after device registration.
+            // Local balance repair or legacy import must never prevent an owner phone
+            // from receiving cashier debts. The cursor advances only after local apply.
+            val cursorScope = session.storeId + "_" + session.userId
+            val currentCursor = database.getSyncCursor(cursorScope)
+            val pull = client.pull(session.accessToken, deviceId, currentCursor)
+            val changes = pull.optJSONArray("changes") ?: JSONArray()
+            database.applyRemoteSyncChanges(changes)
+            database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
+
+            // Non-critical local maintenance runs only after incoming changes are safely applied.
+            try {
+                database.reconcileSyncedClientBalances()
+            } catch (maintenanceError: Exception) {
+                Log.e("QarzFySync", "Balance reconciliation failed after pull; incoming changes were already applied", maintenanceError)
+            }
+
             // Only the owner phone performs the one-time, idempotent import of legacy local debts.
-            val legacyQueued = if (session.role == "owner") database.enqueueLegacyDebtSyncBatch(50) else 0
+            val legacyQueued = if (session.role.equals("owner", ignoreCase = true)) database.enqueueLegacyDebtSyncBatch(50) else 0
             val pending = database.getPendingSyncOperations(50)
             if (pending.isNotEmpty()) {
                 val results = client.push(session.accessToken, deviceId, pending)
@@ -81,18 +97,8 @@ class V25SyncWorker(
                     Log.e("QarzFySync", "Server response omitted ${pending.size - handled.size} sync operation result(s)")
                     return@withContext Result.retry()
                 }
-                // Always pull remote changes even when the owner has a large
-                // legacy-import backlog. Otherwise outgoing batches can starve
-                // incoming cashier debts indefinitely.
             }
             val hasMorePending = pending.size >= 50
-
-            val cursorScope = session.storeId + "_" + session.userId
-            val currentCursor = database.getSyncCursor(cursorScope)
-            val pull = client.pull(session.accessToken, deviceId, currentCursor)
-            val changes = pull.optJSONArray("changes") ?: JSONArray()
-            database.applyRemoteSyncChanges(changes)
-            database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
 
             // Pull first, then immediately wake the owner SIM gateway. This ensures
             // newly synchronized cashier debts are followed by an SMS queue poll.
