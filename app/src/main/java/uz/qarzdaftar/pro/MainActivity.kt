@@ -6946,10 +6946,14 @@ $sheetsXml  </sheets>
             .replace(" ", "").replace("\"", "")
             .replace("so'm", "", true).replace("sum", "", true)
             .replace("UZS", "", true).replace("USD", "", true)
-        if (value.contains(',') && !value.contains('.')) {
+        if (value.contains(',') && value.contains('.')) {
+            value = if (value.lastIndexOf(',') > value.lastIndexOf('.')) {
+                value.replace(".", "").replace(',', '.')
+            } else value.replace(",", "")
+        } else if (value.contains(',')) {
             val tail = value.substringAfterLast(',')
             value = if (tail.length in 1..2) value.replace(',', '.') else value.replace(",", "")
-        } else value = value.replace(",", "")
+        }
         return value.toDoubleOrNull() ?: 0.0
     }
 
