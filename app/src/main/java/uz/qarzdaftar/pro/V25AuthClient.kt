@@ -27,7 +27,10 @@ class V25AuthClient(
         val expiresIn: Long,
         val userId: String,
         val storeId: String,
-        val role: String
+        val role: String,
+        val refreshToken: String,
+        val refreshExpiresIn: Long,
+        val savedAtEpochSeconds: Long = System.currentTimeMillis() / 1000L
     )
 
     data class StoreChoice(
@@ -54,6 +57,11 @@ class V25AuthClient(
             .put("password", password)
 
         return parseSession(request("/auth/register", body, expectedCode = 201))
+    }
+
+    fun refresh(refreshToken: String): Session {
+        require(refreshToken.isNotBlank()) { "Refresh token is missing." }
+        return parseSession(request("/auth/refresh", JSONObject().put("refresh_token", refreshToken)))
     }
 
     fun login(phone: String, password: String, storeId: String? = null): LoginResult {
@@ -89,7 +97,10 @@ class V25AuthClient(
             expiresIn = obj.getLong("expires_in"),
             userId = obj.getString("user_id"),
             storeId = obj.getString("store_id"),
-            role = obj.getString("role")
+            role = obj.getString("role"),
+            refreshToken = obj.getString("refresh_token"),
+            refreshExpiresIn = obj.getLong("refresh_expires_in"),
+            savedAtEpochSeconds = System.currentTimeMillis() / 1000L
         )
     }
 
