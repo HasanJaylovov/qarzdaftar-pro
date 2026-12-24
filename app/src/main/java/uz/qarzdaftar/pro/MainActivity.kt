@@ -434,7 +434,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("state", "pending")
         }
         db.insertOrThrow("sync_outbox", null, values)
-        if (V25SessionStore(ctx).load() != null) V25SyncScheduler.kick(ctx)
+        val hasLocalSession = V25SessionStore(ctx).load() != null
+        Log.i("QarzFySync", "Queued ${entityType} operation; sessionAvailable=${hasLocalSession}")
+        if (hasLocalSession) V25SyncScheduler.kick(ctx)
     }
 
     fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
