@@ -5255,7 +5255,9 @@ class MainActivity : AppCompatActivity() {
                                             .setItems(labels) { _, index ->
                                                 val selected = devices.optJSONObject(index) ?: return@setItems
                                                 val id = selected.optString("device_id")
-                                                if (selected.optBoolean("is_revoked")) {
+                                                if (id == deviceId) {
+                                                    Toast.makeText(this@MainActivity, "Hozir foydalanayotgan asosiy telefonni shu ekrandan uzib bo‘lmaydi.", Toast.LENGTH_LONG).show()
+                                                } else if (selected.optBoolean("is_revoked")) {
                                                     Toast.makeText(this@MainActivity, "Bu qurilma avval uzilgan.", Toast.LENGTH_SHORT).show()
                                                 } else {
                                                     AlertDialog.Builder(this@MainActivity)
