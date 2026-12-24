@@ -141,10 +141,6 @@ def _visible_to_role(role: str, change: SyncChange, permissions: str = "{}") -> 
         overrides = {}
     if isinstance(overrides, dict) and permission in overrides:
         return overrides[permission] is True
-    # Cashiers need read access to the shared customer/product catalogue to use POS
-    # and to keep their local Android cache current; explicit false overrides still win.
-    if role == "cashier" and change.entity_type in {"client", "product"}:
-        return True
     if role in {"owner", "manager"}:
         return True
     if role == "cashier":
