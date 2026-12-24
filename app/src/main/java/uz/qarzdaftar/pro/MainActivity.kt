@@ -5288,9 +5288,14 @@ class MainActivity : AppCompatActivity() {
         }
         val tokenStore = SmsGatewayTokenStore(this)
         CoroutineScope(Dispatchers.Main).launch {
-            val serverConnected = withContext(Dispatchers.IO) {
-                try { V25SmsGatewayClient().status(session.accessToken).optBoolean("active", false) }
-                catch (error: SmsGatewayApiException) { if (error.statusCode == 404) false else throw error }
+            val serverConnected = try {
+                withContext(Dispatchers.IO) {
+                    try { V25SmsGatewayClient().status(session.accessToken).optBoolean("active", false) }
+                    catch (error: SmsGatewayApiException) { if (error.statusCode == 404) false else throw error }
+                }
+            } catch (error: Throwable) {
+                Toast.makeText(this@MainActivity, error.message ?: "SMS telefon holatini tekshirib bo‘lmadi", Toast.LENGTH_LONG).show()
+                return@launch
             }
             val connected = serverConnected && !tokenStore.loadToken().isNullOrBlank()
             if (!connected) tokenStore.clear()
