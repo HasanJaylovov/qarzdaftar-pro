@@ -69,6 +69,7 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [activeModule, setActiveModule] = useState("home");
 
   async function loadDashboard(current: Session) {
     const [c, entries, inventory, team, registers] = await Promise.all([
@@ -337,17 +338,25 @@ export default function App() {
     </section>
   </main>;
 
-  return <main className="dashboard">
+  return <main className="dashboard" data-view={activeModule}>
     <header className="topbar"><div className="brand-inline"><div className="brand-mark small">Q</div><div><strong>QarzFy</strong><small>V25 ONLINE</small></div></div><div className="top-actions"><span className="role-pill">{session.role}</span><button className="ghost" onClick={logout}>Chiqish</button></div></header>
     <section className="welcome"><div><p className="eyebrow">BOSHQARUV PANELI</p><h1>Hisob-kitoblar nazorat ostida.</h1><p className="muted">Mijozlar, qarzlar va kassa holati.</p></div><span className="live-dot">● API ulangan</span></section>
     {error && <p className="error banner">{error}</p>}{notice && <p className="notice">{notice}</p>}
+    <nav className="module-nav" aria-label="Asosiy bo‘limlar">
+      <button className={activeModule === "home" ? "active" : ""} onClick={() => setActiveModule("home")}>⌂ <span>Bosh sahifa</span></button>
+      <button className={activeModule === "clients" ? "active" : ""} onClick={() => setActiveModule("clients")}>♙ <span>Mijozlar</span></button>
+      {canTakePayments(session.role) && <button className={activeModule === "debts" ? "active" : ""} onClick={() => setActiveModule("debts")}>▤ <span>Qarz / to‘lov</span></button>}
+      {canUseCash(session.role) && <button className={activeModule === "cash" ? "active" : ""} onClick={() => setActiveModule("cash")}>▣ <span>Kassa</span></button>}
+      {session.role === "owner" && <button className={activeModule === "sms" ? "active" : ""} onClick={() => setActiveModule("sms")}>✉ <span>SMS markazi</span></button>}
+      {canManage(session.role) && <><button className={activeModule === "team" ? "active" : ""} onClick={() => setActiveModule("team")}>♧ <span>Xodimlar</span></button><button className={activeModule === "stock" ? "active" : ""} onClick={() => setActiveModule("stock")}>▦ <span>Ombor</span></button></>}
+    </nav>
     <section className="metric-grid">
       {canManage(session.role) && <><Metric label="Mijozlar" value={String(summary?.clients_count ?? "—")} detail="Jami mijozlar" /><Metric label="Jami qarz" value={money(summary?.total_debt ?? 0)} detail="Ledger bo‘yicha" /><Metric label="To‘langan" value={money(summary?.total_payments ?? 0)} detail="Qabul qilingan to‘lovlar" /><Metric label="Qoldiq qarz" value={money(summary?.outstanding_balance ?? 0)} detail="Qarz minus to‘lov" /></>}
       {canUseCash(session.role) && <Metric label="Kassa qoldig‘i" value={money(cash?.balance ?? 0)} detail="Kirim minus chiqim" />}
     </section>
     {canManage(session.role) && (summary?.currency_totals.length ?? 0) > 0 && <section className="currency-summary"><strong>Valyutalar bo‘yicha umumiy hisob</strong><div>{summary!.currency_totals.map(t=><span key={t.currency}>{t.currency}: qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · to‘lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>)}</div></section>}
     <section className="content-grid">
-      <div className="panel">
+      <div className="panel" data-module="clients">
         <div className="panel-heading"><div><p className="eyebrow">MIJOZLAR</p><h2>Mijozlar ro‘yxati</h2></div><span className="count">{clients.length}</span></div>
         {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><input value={clientNote} onChange={e=>setClientNote(e.target.value)} placeholder="Izoh (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
         <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-entry" key={client.id}>
@@ -360,7 +369,7 @@ export default function App() {
         </div>}
       </div>
       <div className="side-stack">
-        {canTakePayments(session.role) && <div className="panel"><p className="eyebrow">QARZ DAFTARI</p><h2>Qarz / to‘lov yozish</h2>
+        {canTakePayments(session.role) && <div className="panel" data-module="debts"><p className="eyebrow">QARZ DAFTARI</p><h2>Qarz / to‘lov yozish</h2>
           <form className="stack" onSubmit={addTransaction}>
             <label>Mijoz<select required value={transactionClient} onChange={e=>setTransactionClient(e.target.value)}><option value="">Mijozni tanlang</option>{clients.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
             <div className="segmented"><button type="button" className={transactionKind==="payment"?"selected":""} onClick={()=>setTransactionKind("payment")}>To‘lov</button>{canManage(session.role) && <button type="button" className={transactionKind==="debt"?"selected":""} onClick={()=>setTransactionKind("debt")}>Yangi qarz</button>}</div>
@@ -368,7 +377,7 @@ export default function App() {
             <button className="primary" disabled={busy || !clients.length}>Saqlash</button>
           </form>
         </div>}
-        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSA</p><h2>Kirim / chiqim</h2>
+        {canUseCash(session.role) && <div className="panel" data-module="cash"><p className="eyebrow">KASSA</p><h2>Kirim / chiqim</h2>
           <label>Faol kassa<select value={selectedRegisterId} onChange={async e=>{ const id=e.target.value; setSelectedRegisterId(id); if(session && id) setCash(await api.cash(session.access_token,id)); }}>
             <option value="">Kassani tanlang</option>{cashRegisters.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name}{r.is_default?" · Asosiy":""}</option>)}
           </select></label>
@@ -389,11 +398,11 @@ export default function App() {
           {(cash?.currency_totals ?? []).map(t=><div className="cash-line" key={t.currency}><span>{t.currency} qoldiq</span><strong>{currencyMoney(t.balance,t.currency)}</strong></div>)}
           <div className="cash-line"><span>Jami kirim</span><strong>{money(cash?.total_in ?? 0)}</strong></div><div className="cash-line"><span>Jami chiqim</span><strong>{money(cash?.total_out ?? 0)}</strong></div>
         </div>}
-        {canUseCash(session.role) && <div className="panel">
+        {canUseCash(session.role) && <div className="panel" data-module="cash">
           <p className="eyebrow">KASSA JURNALI</p><h2>Oxirgi kirim-chiqimlar</h2>
           <div className="history-list">{cashEntries.length===0?<p className="empty">Kassa yozuvlari mavjud emas.</p>:cashEntries.slice(0,12).map(entry=><div className="history-row" key={entry.id}><span>{entry.category} · {entry.currency}</span><b className={entry.direction==="in"?"payment":"debt"}>{entry.direction==="in"?"+":"−"} {currencyMoney(entry.amount,entry.currency)}</b></div>)}</div>
         </div>}
-        {session.role === "owner" && <div className="panel">
+        {session.role === "owner" && <div className="panel" data-module="sms">
           <p className="eyebrow">SMS NAZORATI</p><h2>Asosiy telefon va SMS navbati</h2>
           <div className="cash-line"><span>Asosiy telefon</span><strong>{smsGatewayActive === null ? "Tekshirilmoqda" : smsGatewayActive ? "Ulangan" : "Ulanmagan"}</strong></div>
           <div className="cash-line"><span>Navbatdagi / jarayondagi</span><strong>{smsOutbox.filter(x=>x.status==="queued" || x.status==="processing").length}</strong></div>
@@ -404,7 +413,7 @@ export default function App() {
           </div>)}</div>
           <button className="ghost" disabled={busy} onClick={()=>loadDashboard(session)}>SMS holatini yangilash</button>
         </div>}
-        {canManage(session.role) && <div className="panel">
+        {canManage(session.role) && <div className="panel" data-module="team">
           <p className="eyebrow">JAMOA</p><h2>Xodimlar boshqaruvi</h2>
           <form className="stack" onSubmit={addMember}>
             <label>F.I.Sh<input required minLength={2} value={memberName} onChange={e=>setMemberName(e.target.value)} placeholder="Xodim ismi" /></label>
@@ -421,7 +430,7 @@ export default function App() {
           </div>)}</div>
           {selectedMemberId && <div className="permission-editor"><strong>Xodim ruxsatlari</strong><div className="permission-grid">{permissionOptions.map(([key,label])=><label className="permission-option" key={key}><input type="checkbox" checked={memberPermissions[key]===true} onChange={e=>setMemberPermissions(v=>({...v,[key]:e.target.checked}))} />{label}</label>)}</div><button className="primary" disabled={busy} onClick={saveMemberPermissions}>Ruxsatlarni saqlash</button></div>}
         </div>}
-        {canManage(session.role) && <div className="panel">
+        {canManage(session.role) && <div className="panel" data-module="stock">
           <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
           <form className="stack" onSubmit={addProduct}>
             <label>Mahsulot nomi<input required minLength={2} value={productName} onChange={e=>setProductName(e.target.value)} placeholder="Masalan: Un 1 kg" /></label>
