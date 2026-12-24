@@ -1463,9 +1463,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadPrefsAndRestoreSession() {
-        // Foydalanuvchi v12.0 da Login ekranini aniq ko'rishi uchun v12_auth_done flagini tekshiramiz
-        val v12AuthDone = prefs.getBoolean("v12_auth_done", false)
-        // V25 server session is the only accepted login state; legacy local flags are not authentication.\n        isLoggedIn = V25SessionStore(this).load() != null
+        // V25 server session is the only accepted login state; legacy local flags are not authentication.
+        isLoggedIn = V25SessionStore(this).load() != null
         userPhone = prefs.getString("user_phone", "") ?: ""
         userPassword = prefs.getString("user_password", "") ?: ""
         storeId = prefs.getString("store_id", "QF-101") ?: "QF-101"
@@ -5210,6 +5209,111 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ==================== TAB 4: PROFIL EKRANI (RASMDAGI 7-EKRAN) ====================
+
+    private fun openDevicePairing() {
+        val session = V25SessionStore(this).load()
+        if (session == null) {
+            Toast.makeText(this, "Avval server hisobingizga kiring.", Toast.LENGTH_LONG).show()
+            renderAuthScreen()
+            return
+        }
+        val api = V25SyncClient()
+        val deviceId = V25SyncClient.getOrCreateDeviceId(this, session)
+        val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
+        when (session.role) {
+            "owner" -> {
+                AlertDialog.Builder(this)
+                    .setTitle("Qurilmalarni boshqarish")
+                    .setItems(arrayOf("Yangi ulash kodi yaratish", "Ulangan qurilmalarni ko‘rish")) { _, which ->
+                        CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                if (which == 0) {
+                                    val response = withContext(Dispatchers.IO) { api.createPairingCode(session.accessToken) }
+                                    val code = response.optString("code")
+                                    val expiry = response.optString("expires_at")
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Kassir uchun ulash kodi")
+                                        .setMessage("Kassir telefonida o‘z akkauntiga kirib, quyidagi kodni kiriting:\n\n$code\n\nKod 5 daqiqa amal qiladi. Uni faqat bir marta ishlatish mumkin.\n\nMuddati: $expiry")
+                                        .setPositiveButton("Yopish", null)
+                                        .show()
+                                } else {
+                                    val devices = withContext(Dispatchers.IO) { api.listDevices(session.accessToken) }
+                                    if (devices.length() == 0) {
+                                        Toast.makeText(this@MainActivity, "Hozircha ulangan qurilmalar yo‘q.", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        val labels = (0 until devices.length()).map { i ->
+                                            val item = devices.getJSONObject(i)
+                                            val status = if (item.optBoolean("is_revoked")) "UZILGAN" else "FAOL"
+                                            "${item.optString("device_name", "Qurilma")} · $status"
+                                        }.toTypedArray()
+                                        AlertDialog.Builder(this@MainActivity)
+                                            .setTitle("Ulangan qurilmalar")
+                                            .setItems(labels) { _, index ->
+                                                val selected = devices.optJSONObject(index) ?: return@setItems
+                                                val id = selected.optString("device_id")
+                                                if (selected.optBoolean("is_revoked")) {
+                                                    Toast.makeText(this@MainActivity, "Bu qurilma avval uzilgan.", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    AlertDialog.Builder(this@MainActivity)
+                                                        .setTitle("Qurilmani uzish")
+                                                        .setMessage("Tanlangan qurilmaning sinxronlash ruxsatini bekor qilasizmi?")
+                                                        .setNegativeButton("Bekor qilish", null)
+                                                        .setPositiveButton("Uzish") { _, _ ->
+                                                            CoroutineScope(Dispatchers.Main).launch {
+                                                                try {
+                                                                    withContext(Dispatchers.IO) { api.revokeDevice(session.accessToken, id) }
+                                                                    Toast.makeText(this@MainActivity, "Qurilma uzildi.", Toast.LENGTH_LONG).show()
+                                                                } catch (error: Throwable) {
+                                                                    Toast.makeText(this@MainActivity, error.message ?: "Qurilmani uzib bo‘lmadi", Toast.LENGTH_LONG).show()
+                                                                }
+                                                            }
+                                                        }.show()
+                                                }
+                                            }.show()
+                                    }
+                                }
+                            } catch (error: Throwable) {
+                                Toast.makeText(this@MainActivity, error.message ?: "Qurilmalarni yuklab bo‘lmadi", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.setNegativeButton("Yopish", null).show()
+            }
+            "cashier" -> {
+                val input = EditText(this).apply {
+                    hint = "Asosiy telefondagi 10 belgili kod"
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(16))
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("Asosiy telefonga ulanish")
+                    .setMessage("Avval o‘z kassir akkauntingizga kirgan bo‘lishingiz kerak. Asosiy telefonda yaratilgan kodni kiriting.")
+                    .setView(input)
+                    .setNegativeButton("Bekor qilish", null)
+                    .setPositiveButton("Bog‘lash") { _, _ ->
+                        val code = input.text.toString().trim().uppercase()
+                        if (code.length < 8) {
+                            Toast.makeText(this, "Ulash kodini to‘liq kiriting.", Toast.LENGTH_LONG).show()
+                            return@setPositiveButton
+                        }
+                        CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    api.pairDevice(session.accessToken, deviceId, deviceName, code)
+                                }
+                                val preferences = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+                                preferences.edit().putBoolean("paired_device_${session.storeId}_${session.userId}", true).apply()
+                                Toast.makeText(this@MainActivity, "Telefon asosiy do‘konga muvaffaqiyatli bog‘landi.", Toast.LENGTH_LONG).show()
+                                V25SyncScheduler.kick(this@MainActivity)
+                            } catch (error: Throwable) {
+                                Toast.makeText(this@MainActivity, error.message ?: "Telefonni bog‘lab bo‘lmadi", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }.show()
+            }
+            else -> Toast.makeText(this, "Bu rol uchun qurilma bog‘lash ruxsati mavjud emas.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun buildProfilTab(): View {
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply {
@@ -5264,6 +5368,7 @@ class MainActivity : AppCompatActivity() {
 
         // Rasmdagi 7-ekran menyulari: Hisob ma'lumotlari, Xavfsizlik, Bildirishnomalar, Dastur haqida, Sozlamalar
         val menuItems = listOf(
+            "📱   Telefonlarni bog‘lash / boshqarish" to { openDevicePairing() },
             "🏪   Onlayn kassalarni boshqarish" to { openOnlineCashRegisters() },
             "📨   Asosiy SMS telefonini ulash" to { openSmsGatewaySetup() },
             "🪪   Hisob ma'lumotlari" to { openBusinessInfoDialog() },
