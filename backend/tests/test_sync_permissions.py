@@ -29,10 +29,11 @@ def test_manager_can_be_restricted_by_explicit_visibility_override():
     )
 
 
-def test_cashier_sees_only_cash_and_payment_changes_by_default():
+def test_cashier_sees_customers_debts_payments_and_cash_changes_by_default():
+    assert _visible_to_role("cashier", change("client"))
     assert _visible_to_role("cashier", change("cash_entry"))
     assert _visible_to_role("cashier", change("transaction", {"kind": "payment"}))
-    assert not _visible_to_role("cashier", change("transaction", {"kind": "debt"}))
+    assert _visible_to_role("cashier", change("transaction", {"kind": "debt"}))
     assert not _visible_to_role("cashier", change("client"))
 
 
