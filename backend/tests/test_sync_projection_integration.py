@@ -132,6 +132,46 @@ async def test_projects_client_transaction_product_cash_and_employee(db_session)
 
 
 @pytest.mark.asyncio
+async def test_transaction_status_update_is_versioned_without_duplicate_ledger_row(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="status-client",
+        payload={"name": "Status Client"},
+    )
+    original = {
+        "client_local_id": "status-client",
+        "kind": "debt",
+        "amount": "125000",
+        "currency": "UZS",
+        "status": "Faol",
+        "person_name": "Status Client",
+        "person_phone": "+998901112233",
+        "is_supplier": False,
+        "sms_enabled": False,
+    }
+    await _project(
+        session, store, user, entity_type="transaction", local_id="status-tx",
+        payload=original,
+    )
+    await session.commit()
+
+    updated = {**original, "status": "O'chirildi"}
+    await _project(
+        session, store, user, entity_type="transaction", local_id="status-tx",
+        payload=updated,
+    )
+    await session.commit()
+
+    rows = (await session.scalars(
+        select(FinancialTransaction).where(FinancialTransaction.store_id == store.id)
+    )).all()
+    assert len(rows) == 1
+    assert rows[0].amount == Decimal("125000.00")
+    assert rows[0].kind == "debt"
+    assert rows[0].status == "O'chirildi"
+
+
+@pytest.mark.asyncio
 async def test_transaction_cannot_resolve_client_from_another_store(db_session):
     session, store_a, user = db_session
     store_b = Store(name="Other Store", currency="UZS")
