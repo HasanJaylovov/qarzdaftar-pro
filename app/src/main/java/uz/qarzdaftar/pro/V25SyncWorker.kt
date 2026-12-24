@@ -79,6 +79,7 @@ class V25SyncWorker(
             if (pull.optBoolean("has_more", false)) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
+                if (session.role != "owner") preferences.edit().remove("paired_$deviceKey").apply()
                 V25SessionStore(applicationContext).clear()
                 Result.success()
             } else if (error.statusCode >= 500 || error.statusCode == 429) {
