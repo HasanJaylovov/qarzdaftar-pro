@@ -16,6 +16,7 @@ from app.models import (
     SyncChange, SyncRecord,
 )
 from app.tenancy import TenantContext, require_permission
+from app.sync_feed import publish_sync_change
 
 router = APIRouter(prefix="/pos", tags=["POS"])
 
@@ -236,6 +237,17 @@ async def create_sale(
                 payload=cash_payload, version=1, is_deleted=False,
             ))
         elif payment.method == "debt" and client:
+            # Ensure the customer identity is present in the feed before the
+            # append-only financial transaction so Android can resolve the link.
+            if not client.legacy_id:
+                client.legacy_id = f"web-{uuid4()}"
+            await publish_sync_change(
+                db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+                payload={"name": client.name, "phone": client.phone, "note": client.note,
+                         "address": client.address, "folder": client.folder or "Barchasi",
+                         "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                         "opening_balances": {}},
+            )
             tx_id = uuid4()
             transaction_local_id = str(tx_id)
             db.add(FinancialTransaction(
