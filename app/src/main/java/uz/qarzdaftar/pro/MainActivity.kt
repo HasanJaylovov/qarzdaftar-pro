@@ -7834,55 +7834,68 @@ $sheetsXml  </sheets>
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = 8; bottomMargin = 8 }
             setOnClickListener {
-                val ph = etPhone.text.toString().trim()
-                val pw = etPass.text.toString()
-                if (ph.length < 7 || pw.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "Kassir telefon raqami va parolini kiriting.", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                CoroutineScope(Dispatchers.Main).launch {
-                    try {
-                        val repository = V25AuthRepository(this@MainActivity)
-                        val result = withContext(Dispatchers.IO) { repository.login(ph, pw) }
-                        val session = when (result) {
-                            is V25AuthClient.LoginResult.Authenticated -> result.session
-                            is V25AuthClient.LoginResult.SelectStore -> {
-                                if (result.stores.isEmpty()) throw IllegalStateException("Kassir hisobi uchun do‘kon topilmadi.")
-                                val selected = CompletableDeferred<V25AuthClient.Session?>()
-                                AlertDialog.Builder(this@MainActivity)
-                                    .setTitle("Kassir do‘konini tanlang")
-                                    .setItems(result.stores.map { it.storeName + " · " + it.role }.toTypedArray()) { _, index ->
-                                        CoroutineScope(Dispatchers.Main).launch {
-                                            try {
-                                                val next = withContext(Dispatchers.IO) {
-                                                    repository.login(ph, pw, result.stores[index].storeId)
-                                                }
-                                                selected.complete((next as? V25AuthClient.LoginResult.Authenticated)?.session)
-                                            } catch (error: Throwable) { selected.completeExceptionally(error) }
-                                        }
+                val codeInput = makeGlassInput("Asosiy telefondan olingan ulash kodi", "")
+                codeInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                codeInput.filters = arrayOf(android.text.InputFilter.LengthFilter(16))
+                val pairDialog = AlertDialog.Builder(this@MainActivity)
+                    .setTitle("📲 Kassir telefonini ulash")
+                    .setMessage("Telefon raqami va parol kerak emas. Asosiy telefonda yaratilgan bir martalik kodni kiriting.")
+                    .setView(codeInput)
+                    .setNegativeButton("Bekor qilish", null)
+                    .setPositiveButton("ULASH", null)
+                    .create()
+                pairDialog.setOnShowListener {
+                    pairDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val code = codeInput.text.toString().trim().uppercase()
+                        if (code.length < 8) {
+                            codeInput.error = "Ulash kodini to‘liq kiriting"
+                            return@setOnClickListener
+                        }
+                        pairDialog.setCancelable(false)
+                        CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                val syncPrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+                                val deviceId = syncPrefs.getString("pairing_device_id", null)
+                                    ?: UUID.randomUUID().toString().also {
+                                        syncPrefs.edit().putString("pairing_device_id", it).apply()
                                     }
-                                    .setOnCancelListener { selected.complete(null) }
-                                    .show()
-                                selected.await() ?: return@launch
+                                val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
+                                val session = withContext(Dispatchers.IO) {
+                                    V25AuthClient().pairByCode(code, deviceId, deviceName)
+                                }
+                                V25SessionStore(this@MainActivity).save(session)
+                                val deviceKey = "device_id_${session.storeId}_${session.userId}"
+                                val pairedKey = "paired_device_id_${session.storeId}_${session.userId}"
+                                syncPrefs.edit()
+                                    .putString(deviceKey, deviceId)
+                                    .putBoolean(pairedKey, true)
+                                    .apply()
+                                storeId = session.storeId
+                                userPhone = ""
+                                isLoggedIn = true
+                                prefs.edit()
+                                    .putBoolean("v12_auth_done", true)
+                                    .putBoolean("is_logged_in", true)
+                                    .putString("user_phone", "")
+                                    .putString("store_id", session.storeId)
+                                    .apply()
+                                pairDialog.dismiss()
+                                renderMainWorkspace()
+                                V25SyncScheduler.start(this@MainActivity)
+                                V25SyncScheduler.kick(this@MainActivity)
+                                Toast.makeText(this@MainActivity, "Kassir telefoni asosiy telefonga muvaffaqiyatli ulandi.", Toast.LENGTH_LONG).show()
+                            } catch (error: Throwable) {
+                                pairDialog.setCancelable(true)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    error.message ?: "Kassir kodi orqali ulab bo‘lmadi",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         }
-                        if (!session.role.equals("cashier", ignoreCase = true)) {
-                            throw IllegalStateException("Bu bo‘lim faqat kassir akkaunti uchun. Asosiy telefon egasi oddiy KIRISH tugmasidan foydalanadi.")
-                        }
-                        storeId = session.storeId
-                        userPhone = ph
-                        isLoggedIn = true
-                        prefs.edit().putBoolean("v12_auth_done", true)
-                            .putBoolean("is_logged_in", true)
-                            .putString("user_phone", ph)
-                            .putString("store_id", session.storeId)
-                            .apply()
-                        renderMainWorkspace()
-                        showCashierPairingScreen(session)
-                    } catch (error: Throwable) {
-                        Toast.makeText(this@MainActivity, error.message ?: "Kassir tizimiga kirib bo‘lmadi", Toast.LENGTH_LONG).show()
                     }
                 }
+                pairDialog.show()
             }
         })
 
