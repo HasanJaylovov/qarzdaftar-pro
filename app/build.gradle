@@ -17,8 +17,8 @@ android {
         applicationId "uz.qarzdaftar.pro"
         minSdk 24
         targetSdk 34
-        versionCode 252
-        versionName "25.2-OwnerSyncSmsFix"
+        versionCode 253
+        versionName "25.3-OwnerOnlySmsFix"
         buildConfigField "String", "API_BASE_URL", "\"${qarzfyApiBaseUrl}\""
     }
 
