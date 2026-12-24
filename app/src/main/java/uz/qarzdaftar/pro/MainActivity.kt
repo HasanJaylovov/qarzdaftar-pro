@@ -686,8 +686,20 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     fun applyRemoteSyncChanges(changes: JSONArray) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
-            for (index in 0 until changes.length()) {
-                val change = changes.optJSONObject(index) ?: continue
+            // Apply customer profiles before financial transactions, even if a server
+            // response is unexpectedly ordered differently.
+            val orderedChanges = (0 until changes.length())
+                .mapNotNull { changes.optJSONObject(it) }
+                .sortedBy { change ->
+                    when (change.optString("entity_type")) {
+                        "client" -> 0
+                        "product" -> 1
+                        "transaction" -> 2
+                        "cash_entry" -> 3
+                        else -> 4
+                    }
+                }
+            for (change in orderedChanges) {
                 val entityType = change.optString("entity_type")
                 if (entityType !in setOf("client", "product", "transaction", "cash_entry")) continue
                 val remoteId = change.optString("local_id")
@@ -787,42 +799,84 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         // Financial entries are append-only. The sync UUID is the deduplication key.
                         if (mappedLocalId.isNullOrBlank()) {
                             val clientSyncId = payload.optString("client_local_id")
+                            val personName = payload.optString("person_name_snapshot", payload.optString("person_name"))
+                            val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone"))
+                            val isSupplier = payload.optBoolean("is_supplier")
                             val clientCursor = db.rawQuery(
                                 "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
                                 arrayOf(clientSyncId)
                             )
-                            val localClientId = if (clientCursor.moveToFirst()) clientCursor.getString(0) else null
+                            var localClientId = if (clientCursor.moveToFirst()) clientCursor.getString(0) else null
                             clientCursor.close()
-                            if (localClientId != null) {
-                                val client = db.rawQuery("SELECT name, phone, is_supplier FROM clients WHERE id = ? LIMIT 1", arrayOf(localClientId))
-                                if (client.moveToFirst()) {
-                                    val personName = payload.optString("person_name_snapshot", payload.optString("person_name", client.getString(0) ?: ""))
-                                    val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone", client.getString(1) ?: ""))
-                                    val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
-                                    val amount = payload.optDouble("amount", 0.0)
-                                    val currency = payload.optString("currency", "UZS")
-                                    val values = ContentValues().apply {
-                                        put("tx_id", remoteId)
-                                        put("kind", localKind)
-                                        put("person_name", personName)
-                                        put("person_phone", personPhone)
-                                        put("amount", amount.toLong())
-                                        put("currency", currency)
-                                        put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
-                                        put("due_date", payload.optString("due_date", ""))
-                                        put("note", payload.optString("note", ""))
-                                        put("status", payload.optString("status", "Faol"))
-                                        put("is_supplier", if (payload.has("is_supplier")) if (payload.optBoolean("is_supplier")) 1 else 0 else client.getInt(2))
-                                    }
-                                    val localId = db.insertOrThrow("transactions", null, values).toString()
-                                    // Rebuild from opening balance + complete ledger, never a stale delta.
-                                    recalculateSyncedClientBalance(db, localClientId)
-                                    db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
-                                        put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
-                                    }, SQLiteDatabase.CONFLICT_REPLACE)
-                                }
-                                client.close()
+
+                            // Recover if this phone already has the customer under its legacy local row,
+                            // or if an earlier pull advanced past the customer event.
+                            if (localClientId.isNullOrBlank()) {
+                                val match = db.rawQuery(
+                                    "SELECT id FROM clients WHERE name = ? AND phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                                    arrayOf(personName, personPhone, if (isSupplier) "1" else "0")
+                                )
+                                localClientId = if (match.moveToFirst()) match.getString(0) else null
+                                match.close()
                             }
+
+                            // Never silently discard a debt because its customer profile was not mapped.
+                            // Create the minimum local customer from the transaction snapshot if necessary.
+                            if (localClientId.isNullOrBlank()) {
+                                if (personName.isBlank()) {
+                                    throw IllegalStateException("Cannot apply synced transaction $remoteId: customer name is missing")
+                                }
+                                val clientValues = ContentValues().apply {
+                                    put("name", personName)
+                                    put("phone", personPhone)
+                                    put("address", "")
+                                    put("folder", "Barchasi")
+                                    put("due_date", "")
+                                    put("is_supplier", if (isSupplier) 1 else 0)
+                                    put("created_at", nowStr())
+                                    put("bal_uzs", 0L)
+                                    put("bal_usd", 0.0)
+                                    put("sync_opening_bal_uzs", 0L)
+                                    put("sync_opening_bal_usd", 0.0)
+                                    put("sync_balance_initialized", 1)
+                                }
+                                localClientId = db.insertOrThrow("clients", null, clientValues).toString()
+                            }
+                            if (!clientSyncId.isNullOrBlank()) {
+                                db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                    put("entity_type", "client")
+                                    put("local_row_id", localClientId)
+                                    put("sync_local_id", clientSyncId)
+                                }, SQLiteDatabase.CONFLICT_REPLACE)
+                            }
+
+                            val client = db.rawQuery("SELECT name, phone, is_supplier FROM clients WHERE id = ? LIMIT 1", arrayOf(localClientId))
+                            if (client.moveToFirst()) {
+                                val resolvedName = personName.ifBlank { client.getString(0) ?: "" }
+                                val resolvedPhone = personPhone.ifBlank { client.getString(1) ?: "" }
+                                val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
+                                val amount = payload.optDouble("amount", 0.0)
+                                val currency = payload.optString("currency", "UZS")
+                                val values = ContentValues().apply {
+                                    put("tx_id", remoteId)
+                                    put("kind", localKind)
+                                    put("person_name", resolvedName)
+                                    put("person_phone", resolvedPhone)
+                                    put("amount", amount.toLong())
+                                    put("currency", currency)
+                                    put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
+                                    put("due_date", payload.optString("due_date", ""))
+                                    put("note", payload.optString("note", ""))
+                                    put("status", payload.optString("status", "Faol"))
+                                    put("is_supplier", if (payload.has("is_supplier")) if (isSupplier) 1 else 0 else client.getInt(2))
+                                }
+                                val localId = db.insertOrThrow("transactions", null, values).toString()
+                                recalculateSyncedClientBalance(db, localClientId!!)
+                                db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                    put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                                }, SQLiteDatabase.CONFLICT_REPLACE)
+                            }
+                            client.close()
                         }
                     }
                     "cash_entry" -> {
