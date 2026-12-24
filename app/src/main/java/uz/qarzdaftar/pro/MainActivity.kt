@@ -1526,12 +1526,16 @@ class MainActivity : AppCompatActivity() {
             .setTitle("🚪 Hisobdan chiqish")
             .setMessage("Haqiqatan ham hisobingizdan chiqmoqchimisiz?\n\nBarcha ma'lumotlaringiz Download/QarzFy papkasida va dastur xotirasida 100% saqlanib qoladi!")
             .setPositiveButton("Chiqish") { _, _ ->
-                prefs.edit().putBoolean("is_logged_in", false).commit()
-                isLoggedIn = false
-                isLeftEdgeOpen = false
-                isRightEdgeOpen = false
-                Toast.makeText(this, "Hisobdan chiqildi!", Toast.LENGTH_SHORT).show()
-                renderOnboardingAndLogin()
+                CoroutineScope(Dispatchers.Main).launch {
+                    try { withContext(Dispatchers.IO) { V25AuthRepository(this@MainActivity).signOut() } }
+                    catch (_: Throwable) { V25SessionStore(this@MainActivity).clear(); V25SyncScheduler.stop(this@MainActivity) }
+                    prefs.edit().putBoolean("is_logged_in", false).putBoolean("v12_auth_done", false).commit()
+                    isLoggedIn = false
+                    isLeftEdgeOpen = false
+                    isRightEdgeOpen = false
+                    Toast.makeText(this@MainActivity, "Hisobdan chiqildi!", Toast.LENGTH_SHORT).show()
+                    renderOnboardingAndLogin()
+                }
             }
             .setNegativeButton("Bekor qilish", null)
             .show()
@@ -5301,7 +5305,7 @@ class MainActivity : AppCompatActivity() {
                                     api.pairDevice(session.accessToken, deviceId, deviceName, code)
                                 }
                                 val preferences = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
-                                preferences.edit().putBoolean("paired_device_${session.storeId}_${session.userId}", true).apply()
+                                preferences.edit().putBoolean("paired_device_id_${session.storeId}_${session.userId}", true).apply()
                                 Toast.makeText(this@MainActivity, "Telefon asosiy do‘konga muvaffaqiyatli bog‘landi.", Toast.LENGTH_LONG).show()
                                 V25SyncScheduler.kick(this@MainActivity)
                             } catch (error: Throwable) {
@@ -7635,10 +7639,6 @@ $sheetsXml  </sheets>
                     Toast.makeText(this@MainActivity, "Telefon raqam va parolni kiriting!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                if (savedStore.isEmpty()) {
-                    renderSeparateRegisterPage()
-                    return@setOnClickListener
-                }
                 CoroutineScope(Dispatchers.Main).launch {
                     try {
                         val repository = V25AuthRepository(this@MainActivity)
@@ -7665,8 +7665,8 @@ $sheetsXml  </sheets>
                                 selected.await() ?: return@launch
                             }
                         }
-                        storeName = savedStore
-                        ownerName = savedOwner.ifEmpty { savedStore }
+                        storeName = savedStore.ifBlank { "QarzFy" }
+                        ownerName = savedOwner.ifEmpty { storeName }
                         storeCategory = savedCat
                         storeCountry = savedCountry
                         userPhone = ph
