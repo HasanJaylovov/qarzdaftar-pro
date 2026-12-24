@@ -6091,20 +6091,19 @@ class MainActivity : AppCompatActivity() {
             if (ssBytes != null) sharedStrings.addAll(parseSharedStringsXml(ssBytes))
 
             val wbBytes = allEntries["xl/workbook.xml"]
-            val sheetNames = mutableListOf<String>()
-            if (wbBytes != null) {
-                val wbXml = String(wbBytes, Charsets.UTF_8)
-                val mSheet = java.util.regex.Pattern.compile("<sheet[^>]*name=\"([^\"]+)\"", java.util.regex.Pattern.DOTALL).matcher(wbXml)
-                while (mSheet.find()) {
-                    sheetNames.add(xmlUnescape(mSheet.group(1) ?: ""))
+            val relBytes = allEntries["xl/_rels/workbook.xml.rels"]
+            val workbookSheets = if (wbBytes != null) parseWorkbookSheetMappings(wbBytes, relBytes) else emptyList()
+            val sheetEntries = if (workbookSheets.isNotEmpty()) workbookSheets else {
+                (1..6).mapNotNull { i ->
+                    val entryPath = "xl/worksheets/sheet$i.xml"
+                    if (allEntries.containsKey(entryPath)) Pair("Sheet$i", entryPath) else null
                 }
             }
 
-            for (i in 1..6) {
-                val sBytes = allEntries["xl/worksheets/sheet$i.xml"] ?: continue
-                val sName = if (i - 1 < sheetNames.size) sheetNames[i - 1] else "Sheet$i"
-                // Parse worksheet XML structurally. Regex parsing missed valid Excel
-                // inline strings when Excel adds xml:space or other cell attributes.
+            for ((sName, entryPath) in sheetEntries) {
+                val sBytes = allEntries[entryPath] ?: continue
+                // Resolve workbook relationships rather than assuming sheet1 is the first
+                // visible tab; Excel may renumber worksheet XML files after edits/deletions.
                 val rows = parseSingleWorksheetXml(sBytes, sharedStrings)
                 sheetMap[sName] = rows
             }
@@ -6979,6 +6978,51 @@ $sheetsXml  </sheets>
             else break
         }
         return col - 1
+    }
+
+    private fun parseWorkbookSheetMappings(workbookBytes: ByteArray, relationshipsBytes: ByteArray?): List<Pair<String, String>> {
+        val relationshipTargets = mutableMapOf<String, String>()
+        if (relationshipsBytes != null) {
+            val relParser = XmlPullParserFactory.newInstance().newPullParser()
+            relParser.setInput(ByteArrayInputStream(relationshipsBytes), "UTF-8")
+            var relEvent = relParser.eventType
+            while (relEvent != XmlPullParser.END_DOCUMENT) {
+                if (relEvent == XmlPullParser.START_TAG && relParser.name == "Relationship") {
+                    val id = relParser.getAttributeValue(null, "Id")
+                    val target = relParser.getAttributeValue(null, "Target")
+                    if (!id.isNullOrBlank() && !target.isNullOrBlank()) {
+                        val normalized = if (target.startsWith("/")) target.trimStart('/') else "xl/" + target.removePrefix("./")
+                        relationshipTargets[id] = normalized
+                    }
+                }
+                relEvent = relParser.next()
+            }
+        }
+
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setInput(ByteArrayInputStream(workbookBytes), "UTF-8")
+        val result = mutableListOf<Pair<String, String>>()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.name == "sheet") {
+                val name = parser.getAttributeValue(null, "name") ?: ""
+                var relationshipId = parser.getAttributeValue(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"
+                )
+                if (relationshipId.isNullOrBlank()) {
+                    for (index in 0 until parser.attributeCount) {
+                        if (parser.getAttributeName(index).endsWith(":id")) {
+                            relationshipId = parser.getAttributeValue(index)
+                            break
+                        }
+                    }
+                }
+                val target = relationshipTargets[relationshipId]
+                if (name.isNotBlank() && !target.isNullOrBlank()) result.add(Pair(name, target))
+            }
+            event = parser.next()
+        }
+        return result
     }
 
     private fun parseSharedStringsXml(bytes: ByteArray): List<String> {
