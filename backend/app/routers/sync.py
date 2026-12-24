@@ -189,16 +189,18 @@ async def create_pairing_code(
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     code = "".join(secrets.choice(alphabet) for _ in range(10))
     expires_at = now + timedelta(minutes=5)
-    db.add(DevicePairingChallenge(
+    challenge = DevicePairingChallenge(
         store_id=ctx.store_id,
         owner_user_id=ctx.user_id,
         code_hash=hashlib.sha256(code.encode("ascii")).hexdigest(),
         expires_at=expires_at,
-    ))
+    )
+    db.add(challenge)
+    await db.flush()
     db.add(AuditLog(
         store_id=ctx.store_id, actor_user_id=ctx.user_id,
         action="device.pairing_code.create", entity_type="device_pairing",
-        entity_id=None, details=json.dumps({"expires_at": expires_at.isoformat()}),
+        entity_id=str(challenge.id), details=json.dumps({"expires_at": expires_at.isoformat()}),
     ))
     await db.commit()
     return PairingCodeRead(code=code, expires_at=expires_at)
@@ -235,6 +237,16 @@ async def pair_cashier_device(
     )
     if membership is None:
         raise HTTPException(status_code=403, detail="This cashier account is not authorized for that store")
+    owner_membership = await db.scalar(
+        select(Membership).where(
+            Membership.store_id == challenge.store_id,
+            Membership.user_id == challenge.owner_user_id,
+            Membership.is_blocked.is_(False),
+            Membership.role == Role.owner,
+        )
+    )
+    if owner_membership is None:
+        raise HTTPException(status_code=403, detail="The owner authorization for this pairing code is no longer valid")
     existing = await db.scalar(
         select(SyncDevice).where(
             SyncDevice.store_id == challenge.store_id,
