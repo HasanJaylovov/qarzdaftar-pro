@@ -406,8 +406,10 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val pendingId = if (pending.moveToFirst()) pending.getString(0) else null
             pending.close()
             if (pendingId != null) {
-                db.execSQL("UPDATE sync_outbox SET payload_json = ?, created_at = ? WHERE operation_id = ?",
-                    arrayOf(payload.toString(), System.currentTimeMillis().toString(), pendingId))
+                // Preserve the first enqueue timestamp so a customer upsert cannot
+                // drift behind its dependent financial transactions in the outbox.
+                db.execSQL("UPDATE sync_outbox SET payload_json = ? WHERE operation_id = ?",
+                    arrayOf(payload.toString(), pendingId))
                 return
             }
         }
@@ -1283,6 +1285,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val isSyncedBalance = clientCursor.getInt(4) == 1
             clientCursor.close()
 
+            // Clear the due-date profile field before its first queued snapshot.
+            db.execSQL("UPDATE clients SET due_date = '' WHERE id = ?", arrayOf<Any>(clientId))
             // Queue the customer profile first so all transaction operations can resolve it.
             enqueueClientSync(db, clientId)
 
@@ -1328,9 +1332,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             addSettlement(balanceUzs, "UZS")
             addSettlement(balanceUsd, "USD")
 
-            db.execSQL("UPDATE clients SET due_date = '', bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
+            db.execSQL("UPDATE clients SET bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
             if (isSyncedBalance) recalculateSyncedClientBalance(db, clientId.toString())
-            enqueueClientSync(db, clientId)
         }
         onDataChangedCallback?.invoke()
     }
