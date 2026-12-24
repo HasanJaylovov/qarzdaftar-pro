@@ -19,6 +19,9 @@ class V25SmsGatewayClient(
         return JSONObject(response).getString("gateway_token")
     }
 
+    fun status(accessToken: String): JSONObject =
+        JSONObject(request("/api/v1/sms/gateway/status", "GET", accessToken = accessToken))
+
     fun revoke(accessToken: String) {
         request("/api/v1/sms/gateway/revoke", "POST", accessToken = accessToken)
     }
