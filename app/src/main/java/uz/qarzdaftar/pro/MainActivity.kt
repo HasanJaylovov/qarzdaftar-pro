@@ -4291,11 +4291,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNeutralButton("❌ Ro'yxatdan butunlay o'chirish") { _, _ ->
                     AlertDialog.Builder(this)
-                        .setTitle("⚠️ Umumiy ro'yxatdan o'chirish")
-                        .setMessage("${client.name} umumiy ro'yxatdan va bazadan butunlay o'chirib tashlansinmi?")
-                        .setPositiveButton("❌ Ha, ro'yxatdan o'chirilsin") { _, _ ->
+                        .setTitle("⚠️ Arxivga o'tkazish")
+                        .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
+                        .setPositiveButton("❌ Ha, Arxivga o'tkazilsin") { _, _ ->
                             db.deletePersonFromRegistryCompletely(client.name, isSupplier)
-                            Toast.makeText(this, "🗑 ${client.name} umumiy ro'yxatdan butunlay o'chirildi!", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "📦 ${client.name} Arxivga o'tkazildi. Moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                             dialog.dismiss()
                             renderMainWorkspace()
                         }
@@ -4863,9 +4863,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Mijozni umumiy ro'yxatdan butunlay o'chirish tugmasi
+        // Mijozni Arxivga o'tkazish tugmasi
         wrap.addView(TextView(this).apply {
-            text = "❌  Mijozni umumiy ro'yxatdan butunlay o'chirish"
+            text = "📦  Mijozni Arxivga o'tkazish"
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#DC2626"))
             textSize = 13.5f
@@ -4879,11 +4879,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 20 }
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
-                    .setTitle("⚠️ Umumiy ro'yxatdan o'chirish")
-                    .setMessage("${client.name} va uning barcha ma'lumotlari umumiy ro'yxatdan butunlay o'chirib tashlansinmi?")
-                    .setPositiveButton("❌ Ha, butunlay o'chirilsin") { _, _ ->
+                    .setTitle("⚠️ Arxivga o'tkazish")
+                    .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
+                    .setPositiveButton("❌ Ha, Arxivga o'tkazilsin") { _, _ ->
                         db.deletePersonFromRegistryCompletely(client.name, isSupplier)
-                        Toast.makeText(this@MainActivity, "🗑 ${client.name} umumiy ro'yxatdan butunlay o'chirildi!", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@MainActivity, "📦 ${client.name} Arxivga o'tkazildi. Moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                         dialog.dismiss()
                         renderMainWorkspace()
                     }
