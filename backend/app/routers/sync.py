@@ -526,7 +526,10 @@ async def push_changes(
     results: list[OperationResult] = []
     for operation in payload.operations:
         permission_by_operation = {
-            ("client", "upsert"): ("add_customer", ("manager",)),
+            # Cashiers may create/update customer profiles as part of recording a debt.
+            # The client operation is queued before its append-only transaction so the
+            # transaction can resolve the canonical store-scoped client identity.
+            ("client", "upsert"): ("add_customer", ("manager", "cashier")),
             ("client", "delete"): ("delete_customer", ()),
             ("transaction", "upsert"): (
                 "accept_payment" if operation.payload.get("kind") == "payment" else "create_debt",
@@ -548,11 +551,14 @@ async def push_changes(
                 error=f"Missing permission: {permission}",
             ))
             continue
-        if ctx.role == "cashier" and operation.entity_type not in {"transaction", "cash_entry"}:
+        if ctx.role == "cashier" and (
+            operation.entity_type not in {"client", "transaction", "cash_entry"}
+            or (operation.entity_type == "client" and operation.action != "upsert")
+        ):
             results.append(OperationResult(
                 operation_id=operation.operation_id, status="rejected",
                 entity_type=operation.entity_type, local_id=operation.local_id,
-                error="Cashier role cannot sync this entity type",
+                error="Cashier role may only create/update customers and append financial records",
             ))
             continue
         if operation.entity_type in {"transaction", "cash_entry"} and (operation.action != "upsert" or operation.expected_version != 0):
