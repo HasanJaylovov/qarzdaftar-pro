@@ -26,12 +26,15 @@ class V25SyncWorker(
                 ?: return@withContext Result.success()
             val preferences = applicationContext.getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
             val deviceKey = "device_id_${session.storeId}_${session.userId}"
-            val deviceId = preferences.getString(deviceKey, null) ?: UUID.randomUUID().toString().also {
-                preferences.edit().putString(deviceKey, it).apply()
-            }
+            val deviceId = V25SyncClient.getOrCreateDeviceId(applicationContext, session)
             val deviceName = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).take(120)
             val client = V25SyncClient()
-            client.registerDevice(session.accessToken, deviceId, deviceName)
+            if (session.role == "owner") {
+                client.registerDevice(session.accessToken, deviceId, deviceName)
+            } else if (!preferences.getBoolean("paired_$deviceKey", false)) {
+                // Staff devices must be explicitly paired by the owner before any sync call.
+                return@withContext Result.success()
+            }
 
             val database = QarzFyDatabase(applicationContext)
             val pending = database.getPendingSyncOperations(50)
