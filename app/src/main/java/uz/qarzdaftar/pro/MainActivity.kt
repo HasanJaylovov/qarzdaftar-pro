@@ -6934,11 +6934,7 @@ $sheetsXml  </sheets>
         }
     }
 
-    private fun parseMoneyLong(s: String?): Long {
-        if (s == null) return 0L
-        val cleaned = s.replace("\"", "").replace(",", "").replace(" ", "").replace("UZS", "", true).trim()
-        return cleaned.toDoubleOrNull()?.toLong() ?: 0L
-    }
+    private fun parseMoneyLong(s: String?): Long = parseExcelNumber(s).toLong()
 
     private fun parseExcelNumber(s: String?): Double {
         if (s.isNullOrBlank()) return 0.0
