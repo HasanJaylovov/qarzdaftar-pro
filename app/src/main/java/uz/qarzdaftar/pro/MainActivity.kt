@@ -2100,7 +2100,8 @@ class MainActivity : AppCompatActivity() {
         val smsDevicePrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
         val isCashierDevice = smsSession?.role.equals("cashier", ignoreCase = true) ||
             (smsSession == null && smsDevicePrefs.getBoolean("is_cashier_device", false))
-        if (isAutoSmsEnabled && !isCashierDevice) {
+        val ownerGatewayConnected = !SmsGatewayTokenStore(this).loadToken().isNullOrBlank()
+        if (isAutoSmsEnabled && !isCashierDevice && !ownerGatewayConnected) {
             sendAutoSms(phone, smsText)
         }
         if (isAutoVoiceCallEnabled && (kind == "Chiqim" || kind == "Eslatma")) {
@@ -2108,10 +2109,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendAutoSms(phoneNumber: String, message: String) {
+    private fun sendAutoSms(phoneNumber: String, message: String): Boolean {
+        val smsSession = V25SessionStore(this).load()
+        val smsDevicePrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        val isCashierDevice = smsSession?.role.equals("cashier", ignoreCase = true) ||
+            smsDevicePrefs.getBoolean("is_cashier_device", false)
+        if (isCashierDevice) {
+            android.util.Log.w("QarzFySms", "Blocked local SIM SMS on cashier device; owner gateway is responsible")
+            return false
+        }
         val targetPhone = normalizeUzPhone(phoneNumber)
-        if (targetPhone.length < 9) return
-        try {
+        if (targetPhone.length < 9) return false
+        return try {
             val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 getSystemService(SmsManager::class.java) ?: SmsManager.getDefault()
             } else {
@@ -2119,17 +2128,12 @@ class MainActivity : AppCompatActivity() {
                 SmsManager.getDefault()
             }
             val parts = smsManager.divideMessage(message)
-            if (parts.size > 1) {
-                smsManager.sendMultipartTextMessage(targetPhone, null, parts, null, null)
-            } else {
-                smsManager.sendTextMessage(targetPhone, null, message, null, null)
-            }
-        } catch (_: Exception) {
-            try {
-                @Suppress("DEPRECATION")
-                val fallbackSms = SmsManager.getDefault()
-                fallbackSms.sendTextMessage(targetPhone, null, message, null, null)
-            } catch (_: Exception) {}
+            if (parts.size > 1) smsManager.sendMultipartTextMessage(targetPhone, null, parts, null, null)
+            else smsManager.sendTextMessage(targetPhone, null, message, null, null)
+            true
+        } catch (error: Exception) {
+            android.util.Log.e("QarzFySms", "SMS send failed", error)
+            false
         }
     }
 
@@ -4041,9 +4045,9 @@ class MainActivity : AppCompatActivity() {
                     "Joriy qarzingiz: 0 so'm."
                 }
                 val smsMsg = "Hurmatli $newNm, ${storeTitleWithAblativeSuffix()} mijoz ma'lumotlaringiz yangilandi. $balText"
-                sendAutoSms(newPh, smsMsg)
+                val smsSent = sendAutoSms(newPh, smsMsg)
 
-                Toast.makeText(this@MainActivity, "✅ Mijoz ma'lumotlari saqlandi va $newPh raqamiga SMS yuborildi!", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, if (smsSent) "✅ Mijoz ma'lumotlari saqlandi va SMS yuborish so‘rovi yuborildi." else "✅ Mijoz ma'lumotlari saqlandi. SMS asosiy telefondan yuboriladi.", Toast.LENGTH_LONG).show()
                 sheet.dismiss()
                 val updated = db.getPersonByName(newNm, isSupplier) ?: client.copy(name = newNm, phone = newPh)
                 onSaved(updated)
@@ -4273,8 +4277,8 @@ class MainActivity : AppCompatActivity() {
             val remUzs = Math.abs(client.balUzs)
             val remUsd = Math.abs(client.balUsd.toLong())
             val msg = "Hurmatli ${client.name}, ${storeTitleWithLocativeSuffix()} qolgan umumiy qarzingiz: ${formatMoney(remUzs, "so'm")}${if (remUsd > 0) " va ${formatMoney(remUsd, "USD")}" else ""}."
-            sendAutoSms(client.phone, msg)
-            Toast.makeText(this, "📩 SMS yuborildi!", Toast.LENGTH_SHORT).show()
+            val sent = sendAutoSms(client.phone, msg)
+            Toast.makeText(this, if (sent) "📩 SMS yuborish so‘rovi yuborildi." else "SMS faqat asosiy telefon SIM-kartasidan yuboriladi.", Toast.LENGTH_SHORT).show()
         })
         actionCirclesRow.addView(contactCircle("✈️", "#0EA5E9") {
             try {
@@ -5278,15 +5282,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSmsGatewayControl(session: V25AuthClient.Session) {
-        if (session.role != "owner") {
+        if (!session.role.equals("owner", ignoreCase = true)) {
             Toast.makeText(this, "Asosiy SMS telefonini faqat do‘kon egasi ulay oladi.", Toast.LENGTH_LONG).show()
             return
         }
-        // Opening the owner gateway control confirms this installation is the owner phone.
-        getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
-            .edit().putBoolean("is_cashier_device", false).apply()
         val tokenStore = SmsGatewayTokenStore(this)
-        val connected = !tokenStore.loadToken().isNullOrBlank()
+        CoroutineScope(Dispatchers.Main).launch {
+            val serverConnected = withContext(Dispatchers.IO) {
+                try { V25SmsGatewayClient().status(session.accessToken).optBoolean("active", false) }
+                catch (error: SmsGatewayApiException) { if (error.statusCode == 404) false else throw error }
+            }
+            val connected = serverConnected && !tokenStore.loadToken().isNullOrBlank()
+            if (!connected) tokenStore.clear()
+            getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+                .edit().putBoolean("is_cashier_device", false).apply()
+            renderSmsGatewayControl(session, connected)
+        }
+    }
+
+    private fun renderSmsGatewayControl(session: V25AuthClient.Session, connected: Boolean) {
+        val tokenStore = SmsGatewayTokenStore(this)
         val smsPermissionGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         val message = when {
             connected && smsPermissionGranted ->
