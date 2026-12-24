@@ -5346,23 +5346,33 @@ class MainActivity : AppCompatActivity() {
     private fun buildBottomNavBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = glossyCard("#FFFFFF", "#E2E8F8", 0f)
-            elevation = 20f
-            setPadding(10, 12, 10, 12)
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                setStroke(1, Color.parseColor("#E8EEF3"))
+                cornerRadius = 22f
+            }
+            elevation = 12f
+            setPadding(8, 8, 8, 8)
             gravity = Gravity.CENTER
         }
-        val tabs = listOf("🏠\nAsosiy", "👛\nKassa", "📦\nMahsulot", "📊\nStatistika", "👤\nProfil")
+        val tabs = listOf("⌂\nAsosiy", "▣\nKassa", "▦\nOmbor", "▥\nHisobot", "●\nProfil")
         tabs.forEachIndexed { idx, title ->
             val active = (currentBottomTab == idx)
             bar.addView(TextView(this).apply {
                 text = title
                 gravity = Gravity.CENTER
-                textSize = 11f
+                textSize = 10.5f
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (active) Color.parseColor("#5946E8") else Color.parseColor("#94A3B8"))
-                background = if (active) glossyCard("#EEF2FF", "#C7D2FE", 24f) else null
-                setPadding(6, 10, 6, 10)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) }
+                setTextColor(if (active) Color.parseColor("#087F70") else Color.parseColor("#82919D"))
+                background = if (active) GradientDrawable().apply {
+                    cornerRadius = 16f
+                    setColor(Color.parseColor("#EAF7F4"))
+                } else null
+                setPadding(5, 9, 5, 9)
+                minHeight = 52
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(3, 0, 3, 0)
+                }
                 setOnClickListener {
                     currentBottomTab = idx
                     isLeftEdgeOpen = false
@@ -7382,10 +7392,11 @@ $sheetsXml  </sheets>
     private fun renderSeparateLoginPage() {
         isRegisterMode = false
         rootLayout.removeAllViews()
-        rootLayout.setBackgroundColor(Color.parseColor("#F5F7FF"))
+        rootLayout.setBackgroundColor(Color.parseColor("#F4F7FB"))
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -7394,99 +7405,124 @@ $sheetsXml  </sheets>
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(34, 48, 34, 56)
+            setPadding(26, 34, 26, 34)
         }
 
-        val heroCard = LinearLayout(this).apply {
+        val brand = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = glossyPurpleGrad(42f)
-            elevation = 12f
-            setPadding(34, 38, 34, 38)
+            setPadding(18, 12, 18, 22)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 20 }
+            )
         }
-        heroCard.addView(ImageView(this).apply {
+        brand.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_qarzdaftar_logo)
-            layoutParams = LinearLayout.LayoutParams(115, 115).apply { bottomMargin = 10 }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(76, 76).apply { bottomMargin = 10 }
         })
-        heroCard.addView(TextView(this).apply {
-            text = "Tizimga kirish (Login)"
-            setTextColor(Color.WHITE)
-            textSize = 22f
+        brand.addView(TextView(this).apply {
+            text = "QarzFy"
+            setTextColor(Color.parseColor("#102A43"))
+            textSize = 29f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
         })
-        container.addView(heroCard)
+        brand.addView(TextView(this).apply {
+            text = "Savdo, kassa va qarzlar — bitta tizimda"
+            setTextColor(Color.parseColor("#718096"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, 5, 0, 0)
+        })
+        container.addView(brand)
 
         val formCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glossyCard("#FFFFFF", "#E2E8F8", 36f)
-            elevation = 8f
-            setPadding(28, 28, 28, 32)
+            background = GradientDrawable().apply {
+                cornerRadius = 30f
+                setColor(Color.WHITE)
+                setStroke(2, Color.parseColor("#E7EDF4"))
+            }
+            elevation = 3f
+            setPadding(24, 26, 24, 26)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
+        formCard.addView(TextView(this).apply {
+            text = "Xush kelibsiz"
+            setTextColor(Color.parseColor("#142B3B"))
+            textSize = 23f
+            setTypeface(null, Typeface.BOLD)
+        })
+        formCard.addView(TextView(this).apply {
+            text = "Hisobingizga kirish uchun ma’lumotlarni kiriting."
+            setTextColor(Color.parseColor("#718096"))
+            textSize = 13f
+            setPadding(0, 6, 0, 20)
+        })
+
         val savedStore = (prefs.getString("store_name", storeName) ?: storeName).trim()
         val savedOwner = (prefs.getString("owner_name", ownerName) ?: ownerName).trim()
-        val savedCat = (prefs.getString("store_category", storeCategory) ?: storeCategory).trim().ifEmpty { "Do'kon" }
-        val savedCountry = (prefs.getString("store_country", storeCountry) ?: storeCountry).trim().ifEmpty { "O'zbekiston" }
+        val savedCat = (prefs.getString("store_category", storeCategory) ?: storeCategory).trim().ifEmpty { "Do‘kon" }
+        val savedCountry = (prefs.getString("store_country", storeCountry) ?: storeCountry).trim().ifEmpty { "O‘zbekiston" }
 
         if (savedStore.isNotEmpty()) {
             val infoCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
-                    cornerRadius = 24f
-                    setColor(Color.parseColor("#EEF2FF"))
-                    setStroke(3, Color.parseColor("#6366F1"))
+                    cornerRadius = 20f
+                    setColor(Color.parseColor("#EFF8F6"))
+                    setStroke(2, Color.parseColor("#D5EEE7"))
                 }
-                setPadding(20, 16, 20, 16)
+                setPadding(16, 14, 16, 14)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = 16 }
             }
             infoCard.addView(TextView(this).apply {
-                text = "🏪 Muassasa: $savedStore"
-                setTextColor(Color.parseColor("#1E1B4B"))
-                textSize = 14.5f
+                text = "🏪  $savedStore"
+                setTextColor(Color.parseColor("#173B35"))
+                textSize = 14f
                 setTypeface(null, Typeface.BOLD)
             })
             infoCard.addView(TextView(this).apply {
-                text = "📌 Sohasi: $savedCat   |   🌍 Davlat: $savedCountry"
-                setTextColor(Color.parseColor("#4338CA"))
-                textSize = 12.5f
-                setTypeface(null, Typeface.BOLD)
+                text = "$savedCat  ·  $savedCountry"
+                setTextColor(Color.parseColor("#52756E"))
+                textSize = 12f
                 setPadding(0, 4, 0, 0)
             })
             formCard.addView(infoCard)
         }
 
-        val etPhone = makeGlassInput("📞 Telefon raqamingiz (+998...)", userPhone.ifEmpty { "+998" })
+        val etPhone = makeGlassInput("Telefon raqami (+998...)", userPhone.ifEmpty { "+998" })
         etPhone.inputType = InputType.TYPE_CLASS_PHONE
-        val etPass = makeGlassInput("🔒 Parol", "")
+        val etPass = makeGlassInput("Parol", "")
         etPass.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-
         formCard.addView(etPhone)
         formCard.addView(etPass)
 
         formCard.addView(TextView(this).apply {
-            text = "🔓  Tizimga kirish"
+            text = "KIRISH"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            textSize = 15.5f
+            textSize = 14f
+            letterSpacing = 0.08f
             setTypeface(null, Typeface.BOLD)
-            background = glossyPurpleGrad(28f)
-            setPadding(24, 24, 24, 24)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#0F766E"), Color.parseColor("#0D9488"))
+            ).apply { cornerRadius = 18f }
+            setPadding(22, 19, 22, 19)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 10; bottomMargin = 14 }
+            ).apply { topMargin = 18; bottomMargin = 12 }
             setOnClickListener {
                 val ph = etPhone.text.toString().trim()
                 val pw = etPass.text.toString().trim()
@@ -7513,17 +7549,23 @@ $sheetsXml  </sheets>
         })
 
         formCard.addView(TextView(this).apply {
-            text = "Yangi hisob ochish / Sohani tanlash  ➔  📝 Ro'yxatdan o'tish"
+            text = "Yangi hisob yaratish"
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#4338CA"))
+            setTextColor(Color.parseColor("#0F766E"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            background = glossyCard("#F1F5F9", "#CBD5E1", 24f)
-            setPadding(18, 18, 18, 18)
+            setPadding(14, 14, 14, 8)
             setOnClickListener { renderSeparateRegisterPage() }
         })
 
         container.addView(formCard)
+        container.addView(TextView(this).apply {
+            text = "Xavfsiz boshqaruv  •  QarzFy"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#9AA8B5"))
+            textSize = 11f
+            setPadding(0, 20, 0, 0)
+        })
         scroll.addView(container)
         rootLayout.addView(scroll)
     }
