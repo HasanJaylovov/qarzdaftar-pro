@@ -58,7 +58,7 @@ async def project_sync_operation(
 
     if entity_type == "transaction":
         if action != "upsert":
-            raise ValueError("Financial transactions are append-only")
+            raise ValueError("Financial transactions must be reversed, not deleted")
         client_local_id = payload["client_local_id"]
         client = await db.scalar(select(Client).where(
             Client.store_id == store_id,
@@ -69,41 +69,66 @@ async def project_sync_operation(
             raise ValueError(
                 f"Client {client_local_id} is not available; sync the client before its transactions"
             )
-        transaction = FinancialTransaction(
-            store_id=store_id,
-            client_id=client.id,
-            amount=_decimal(payload, "amount"),
-            kind=payload["kind"],
-            idempotency_key=f"sync:transaction:{local_id}",
-            currency=payload["currency"],
-            legacy_tx_id=local_id,
-            person_name_snapshot=payload.get("person_name_snapshot") or payload.get("person_name") or client.name,
-            person_phone_snapshot=payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone,
-            occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
-            due_date=payload.get("due_date"),
-            status=payload.get("status"),
-            is_supplier=bool(payload.get("is_supplier", False)),
-            created_by=actor_user_id,
-            note=payload.get("note"),
-        )
-        db.add(transaction)
-        await db.flush()
-        phone = (payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone or "").strip()
-        if transaction.kind == "debt" and phone and payload.get("sms_enabled", True) is not False:
-            store = await db.scalar(select(Store).where(Store.id == store_id))
-            db.add(SmsOutbox(
-                id=uuid4(),
+
+        # Transaction identity and financial facts are immutable. Existing rows may
+        # only receive a status transition; correcting an amount/type requires a
+        # compensating ledger entry rather than rewriting history.
+        existing_transaction = await db.scalar(select(FinancialTransaction).where(
+            FinancialTransaction.store_id == store_id,
+            FinancialTransaction.legacy_tx_id == local_id,
+        ).with_for_update())
+        if existing_transaction is not None:
+            incoming_amount = _decimal(payload, "amount")
+            if (
+                existing_transaction.client_id != client.id
+                or existing_transaction.amount != incoming_amount
+                or existing_transaction.kind != payload["kind"]
+                or existing_transaction.currency != payload["currency"]
+            ):
+                raise ValueError(
+                    "A synced financial entry is immutable; only its status may be changed"
+                )
+            requested_status = payload.get("status")
+            if not isinstance(requested_status, str) or not requested_status.strip():
+                raise ValueError("Transaction status is required when updating an existing entry")
+            existing_transaction.status = requested_status[:40]
+            domain_id = str(existing_transaction.id)
+        else:
+            transaction = FinancialTransaction(
                 store_id=store_id,
-                transaction_id=transaction.id,
-                phone=phone,
-                message=(
-                    f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
-                    f"{transaction.amount} {transaction.currency} qarz yozildi. "
-                    "Savollar bo‘lsa, do‘kon bilan bog‘laning."
-                ),
-                status="queued",
-            ))
-        domain_id = str(transaction.id)
+                client_id=client.id,
+                amount=_decimal(payload, "amount"),
+                kind=payload["kind"],
+                idempotency_key=f"sync:transaction:{local_id}",
+                currency=payload["currency"],
+                legacy_tx_id=local_id,
+                person_name_snapshot=payload.get("person_name_snapshot") or payload.get("person_name") or client.name,
+                person_phone_snapshot=payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone,
+                occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
+                due_date=payload.get("due_date"),
+                status=payload.get("status"),
+                is_supplier=bool(payload.get("is_supplier", False)),
+                created_by=actor_user_id,
+                note=payload.get("note"),
+            )
+            db.add(transaction)
+            await db.flush()
+            phone = (payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone or "").strip()
+            if transaction.kind == "debt" and phone and payload.get("sms_enabled", True) is not False:
+                store = await db.scalar(select(Store).where(Store.id == store_id))
+                db.add(SmsOutbox(
+                    id=uuid4(),
+                    store_id=store_id,
+                    transaction_id=transaction.id,
+                    phone=phone,
+                    message=(
+                        f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
+                        f"{transaction.amount} {transaction.currency} qarz yozildi. "
+                        "Savollar bo‘lsa, do‘kon bilan bog‘laning."
+                    ),
+                    status="queued",
+                ))
+            domain_id = str(transaction.id)
 
     else:
         model = model_by_type.get(entity_type)
