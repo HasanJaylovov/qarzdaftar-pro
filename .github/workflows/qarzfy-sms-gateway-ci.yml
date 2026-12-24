@@ -1,5 +1,5 @@
 name: QarzFy owner-phone SMS gateway CI
-# Covers the latest owner-phone queue, legacy cash-register fallback, and Android worker changes.
+# Covers backend tests, the full Alembic chain, and the Android worker.
 
 on:
   pull_request:
@@ -30,6 +30,7 @@ jobs:
           --health-retries 5
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/qarzfy_test
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/qarzfy_test
     defaults:
       run:
         working-directory: backend
@@ -42,6 +43,8 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
+      - name: Validate all Alembic migrations against PostgreSQL
+        run: alembic upgrade head
       - name: Run backend tests
         run: pytest -q
 
