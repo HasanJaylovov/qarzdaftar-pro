@@ -186,7 +186,9 @@ object V25SyncScheduler {
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(IMMEDIATE_NAME, ExistingWorkPolicy.KEEP, request)
+            // Do not drop a sync trigger when an earlier worker is still running.
+            // Queue the new pass behind it so records added during a pull are not stranded.
+            .enqueueUniqueWork(IMMEDIATE_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
     }
 
     fun continueAfterCurrent(context: Context) {
