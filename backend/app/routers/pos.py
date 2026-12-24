@@ -1,4 +1,5 @@
 from decimal import Decimal
+from datetime import datetime
 from uuid import UUID, uuid4
 import json
 
@@ -65,7 +66,7 @@ class SaleRead(BaseModel):
     status: str
     client_id: UUID | None
     register_id: UUID
-    created_at: object
+    created_at: datetime
     items: list[SaleItemRead]
     payments: list[SalePaymentRead]
 
@@ -115,7 +116,7 @@ async def create_sale(
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
     currency = store.currency if store else "UZS"
 
-    product_ids = sorted({item.product_id for item in payload.items}, key=str)
+    if len({item.product_id for item in payload.items}) != len(payload.items):\n        raise HTTPException(status_code=422, detail="Bir mahsulot savatda bir qatorda bo‘lishi kerak")\n\n    product_ids = sorted({item.product_id for item in payload.items}, key=str)
     products = await db.scalars(
         select(Product).where(
             Product.id.in_(product_ids),
