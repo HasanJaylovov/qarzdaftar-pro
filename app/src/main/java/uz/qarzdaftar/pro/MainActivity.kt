@@ -5288,26 +5288,24 @@ class MainActivity : AppCompatActivity() {
                 codeInput.error = "Ulash kodini to‘liq kiriting"
                 return@pairingActionButton
             }
-            connectButtonPlaceholder@ run {
-                dialog.setCancelable(false)
-                CoroutineScope(Dispatchers.Main).launch {
-                    try {
-                        val api = V25SyncClient()
-                        val deviceId = V25SyncClient.getOrCreateDeviceId(this@MainActivity, session)
-                        val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
-                        withContext(Dispatchers.IO) { api.pairDevice(session.accessToken, deviceId, deviceName, code) }
-                        prefsSync.edit().putBoolean(pairedKey, true).apply()
-                        dialog.dismiss()
-                        Toast.makeText(this@MainActivity, "Telefon asosiy do‘konga bog‘landi.", Toast.LENGTH_LONG).show()
-                        V25SyncScheduler.kick(this@MainActivity)
-                    } catch (error: Throwable) {
-                        dialog.setCancelable(true)
-                        val message = error.message ?: "Telefonni bog‘lab bo‘lmadi"
-                        val userMessage = if (message.contains("HTTP 404") || message.contains("Not Found", true)) {
-                            "Serverda qurilma ulash API manzili topilmadi (404). Staging backend PR #13 dagi yangilangan kod bilan deploy qilinishi kerak."
-                        } else message
-                        Toast.makeText(this@MainActivity, userMessage, Toast.LENGTH_LONG).show()
-                    }
+            dialog.setCancelable(false)
+            CoroutineScope(Dispatchers.Main).launch {
+                try {
+                    val api = V25SyncClient()
+                    val deviceId = V25SyncClient.getOrCreateDeviceId(this@MainActivity, session)
+                    val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
+                    withContext(Dispatchers.IO) { api.pairDevice(session.accessToken, deviceId, deviceName, code) }
+                    prefsSync.edit().putBoolean(pairedKey, true).apply()
+                    dialog.dismiss()
+                    Toast.makeText(this@MainActivity, "Telefon asosiy do‘konga bog‘landi.", Toast.LENGTH_LONG).show()
+                    V25SyncScheduler.kick(this@MainActivity)
+                } catch (error: Throwable) {
+                    dialog.setCancelable(true)
+                    val message = error.message ?: "Telefonni bog‘lab bo‘lmadi"
+                    val userMessage = if (message.contains("HTTP 404") || message.contains("Not Found", true)) {
+                        "Serverda qurilma ulash API manzili topilmadi (404). Staging backend PR #13 dagi yangilangan kod bilan deploy qilinishi kerak."
+                    } else message
+                    Toast.makeText(this@MainActivity, userMessage, Toast.LENGTH_LONG).show()
                 }
             }
         }
