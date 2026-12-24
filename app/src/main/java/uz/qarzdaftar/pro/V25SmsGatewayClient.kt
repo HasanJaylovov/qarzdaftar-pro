@@ -32,6 +32,9 @@ class V25SmsGatewayClient(
         }
     }
 
+    fun listOutbox(accessToken: String): JSONArray =
+        JSONArray(request("/api/v1/sms/gateway/outbox?limit=20", "GET", accessToken = accessToken))
+
     fun report(gatewayToken: String, jobId: String, sent: Boolean, error: String? = null) {
         val body = JSONObject().put("status", if (sent) "sent" else "failed")
         if (!error.isNullOrBlank()) body.put("error", error.take(1000))
