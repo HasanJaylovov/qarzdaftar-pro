@@ -227,6 +227,8 @@ async def pair_cashier_device(
     )
     if challenge is None:
         raise HTTPException(status_code=400, detail="Pairing code is invalid, expired, or already used")
+    if ctx.store_id != challenge.store_id:
+        raise HTTPException(status_code=403, detail="Pairing code belongs to a different store")
     membership = await db.scalar(
         select(Membership).where(
             Membership.store_id == challenge.store_id,
