@@ -122,7 +122,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 8) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 9) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -307,9 +307,10 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         createTables(db)
-        if (oldVersion < 8 && newVersion >= 8) {
-            // Re-pull the tenant feed once so devices upgraded from the older
-            // balance model receive opening balances and can rebuild their ledgers.
+        if (oldVersion < 9 && newVersion >= 9) {
+            // Version 9 adds durable opening-balance columns. Re-pull the feed once
+            // so existing installations initialize them from the server. Existing
+            // identity maps make this replay idempotent; financial rows are not duplicated.
             db.delete("sync_metadata", "key LIKE 'pull_cursor_%'", null)
         }
     }
@@ -1684,6 +1685,24 @@ class MainActivity : AppCompatActivity() {
 
         if (userPhone.isNotBlank()) {
             db.saveAccount(userPhone, userPassword, storeId, storeName, storeAddress, storeCategory, mainCurrency, subscriptionExpiryMillis)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted && !SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
+                OwnerPhoneSmsScheduler.start(this)
+                Toast.makeText(this, "SMS ruxsati berildi. Navbatdagi xabarlar yuborish uchun tekshiriladi.", Toast.LENGTH_LONG).show()
+            } else if (!granted) {
+                Toast.makeText(this, "SMS yuborish uchun SEND_SMS ruxsati zarur.", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -5229,16 +5248,24 @@ class MainActivity : AppCompatActivity() {
         }
         val tokenStore = SmsGatewayTokenStore(this)
         val connected = !tokenStore.loadToken().isNullOrBlank()
-        val message = if (connected) {
-            "Bu telefon asosiy SMS yuboruvchi sifatida ulangan. Kassirlar kiritgan qarz SMSlari shu SIM-kartadan yuboriladi."
-        } else {
-            "Bu telefon asosiy SMS yuboruvchi bo‘ladi. Internet va SMS ruxsati kerak. Telefon internetga ulanganda navbatdagi xabarlarni avtomatik tekshiradi."
+        val smsPermissionGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val message = when {
+            connected && smsPermissionGranted ->
+                "Bu telefon asosiy SMS yuboruvchi sifatida ulangan. Kassirlar kiritgan qarz SMSlari shu SIM-kartadan yuboriladi."
+            connected ->
+                "Telefon serverga ulangan, ammo Android SMS yuborish ruxsati berilmagan. Shu sabab SMS navbati ishlamayapti. Quyidagi tugma orqali SEND_SMS ruxsatini bering."
+            else ->
+                "Bu telefon asosiy SMS yuboruvchi bo‘ladi. Internet, faol SIM-karta va Android SMS ruxsati kerak. Telefon internetga ulanganda navbatdagi xabarlarni avtomatik tekshiradi."
         }
         val builder = AlertDialog.Builder(this)
             .setTitle(if (connected) "SMS telefoni ulangan" else "Asosiy SMS telefonini ulash")
             .setMessage(message)
             .setNegativeButton("Yopish", null)
-            .setNeutralButton("SMS navbatini tekshirish") { _, _ ->
+            .setNeutralButton(if (smsPermissionGranted) "SMS navbatini tekshirish" else "SMS ruxsatini berish") { _, _ ->
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 100)
+                    return@setNeutralButton
+                }
                 CoroutineScope(Dispatchers.Main).launch {
                     try {
                         if (tokenStore.loadToken().isNullOrBlank()) {
@@ -5284,7 +5311,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-        builder.setPositiveButton(if (connected) "Telefonni uzish" else "Ulash") { _, _ ->
+        builder.setPositiveButton(if (connected && !smsPermissionGranted) "SMS ruxsatini berish" else if (connected) "Telefonni uzish" else "Ulash") { _, _ ->
+            if (connected && ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 100)
+                return@setPositiveButton
+            }
             CoroutineScope(Dispatchers.Main).launch {
                 try {
                     if (connected) {
@@ -6954,8 +6985,13 @@ $sheetsXml  </sheets>
         if (s.isNullOrBlank()) return 0.0
         var value = s.trim().replace("\u00A0", "").replace("\u202F", "")
             .replace(" ", "").replace("\"", "")
+            .replace("’", "").replace("'", "")
             .replace("so'm", "", true).replace("sum", "", true)
             .replace("UZS", "", true).replace("USD", "", true)
+            .replace("−", "-")
+        val parenthesizedNegative = value.startsWith("(") && value.endsWith(")")
+        if (parenthesizedNegative) value = value.substring(1, value.length - 1)
+        if (value.endsWith("-")) value = "-" + value.dropLast(1)
         if (value.contains(',') && value.contains('.')) {
             value = if (value.lastIndexOf(',') > value.lastIndexOf('.')) {
                 value.replace(".", "").replace(',', '.')
@@ -6964,7 +7000,8 @@ $sheetsXml  </sheets>
             val tail = value.substringAfterLast(',')
             value = if (tail.length in 1..2) value.replace(',', '.') else value.replace(",", "")
         }
-        return value.toDoubleOrNull() ?: 0.0
+        val parsed = value.toDoubleOrNull() ?: return 0.0
+        return if (parenthesizedNegative) -kotlin.math.abs(parsed) else parsed
     }
 
     private fun parseMoneyDouble(s: String?): Double = parseExcelNumber(s)
@@ -7091,9 +7128,11 @@ $sheetsXml  </sheets>
                                 if (idx in sharedStrings.indices) sharedStrings[idx] else raw
                             } else raw
                             if (currentColIdx >= 0) {
-                                while (currentRow.size < currentColIdx) currentRow.add("")
+                                // XLSX rows may omit blank cells or contain sparse columns.
+                                // Assign by the actual A1 column reference instead of append order.
+                                while (currentRow.size <= currentColIdx) currentRow.add("")
+                                currentRow[currentColIdx] = finalVal
                             }
-                            currentRow.add(finalVal)
                         }
                         "row" -> {
                             if (currentRow.any { it.isNotBlank() }) rows.add(currentRow)
