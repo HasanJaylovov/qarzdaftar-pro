@@ -12,6 +12,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -34,38 +35,43 @@ class V25SyncWorker(
 
             val database = QarzFyDatabase(applicationContext)
             val pending = database.getPendingSyncOperations(50)
-            if (pending.isEmpty()) return@withContext Result.success()
+            if (pending.isNotEmpty()) {
+                val results = client.push(session.accessToken, deviceId, pending)
+                val handled = HashSet<String>()
+                for (index in 0 until results.length()) {
+                    val result = results.optJSONObject(index) ?: continue
+                    val operationId = result.optString("operation_id")
+                    if (operationId.isBlank()) continue
+                    val operation = pending.firstOrNull { it.operationId == operationId } ?: continue
+                    when (result.optString("status")) {
+                        "accepted", "already_applied" -> {
+                            database.acknowledgeSyncOperation(
+                                operationId, operation.entityType, operation.localId,
+                                result.optInt("version", operation.expectedVersion + 1)
+                            )
+                            handled.add(operationId)
+                        }
+                        "conflict", "rejected" -> {
+                            database.markSyncOperationConflict(
+                                operationId,
+                                result.optString("error").ifBlank { "Server rejected this sync operation" }
+                            )
+                            handled.add(operationId)
+                        }
+                    }
+                }
+                if (handled.size < pending.size || pending.size >= 50) return@withContext Result.retry()
+            }
 
-            val results = client.push(session.accessToken, deviceId, pending)
             if (!SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
                 OwnerPhoneSmsScheduler.start(applicationContext)
             }
-            val handled = HashSet<String>()
-            for (index in 0 until results.length()) {
-                val result = results.optJSONObject(index) ?: continue
-                val operationId = result.optString("operation_id")
-                if (operationId.isBlank()) continue
-                val operation = pending.firstOrNull { it.operationId == operationId } ?: continue
-                when (result.optString("status")) {
-                    "accepted", "already_applied" -> {
-                        database.acknowledgeSyncOperation(
-                            operationId,
-                            operation.entityType,
-                            operation.localId,
-                            result.optInt("version", operation.expectedVersion + 1)
-                        )
-                        handled.add(operationId)
-                    }
-                    "conflict", "rejected" -> {
-                        database.markSyncOperationConflict(
-                            operationId,
-                            result.optString("error").ifBlank { "Server rejected this sync operation" }
-                        )
-                        handled.add(operationId)
-                    }
-                }
-            }
-            if (handled.size < pending.size || pending.size >= 50) Result.retry() else Result.success()
+
+            val pull = client.pull(session.accessToken, deviceId, database.getSyncCursor())
+            val changes = pull.optJSONArray("changes") ?: JSONArray()
+            database.applyRemoteSyncChanges(changes)
+            database.saveSyncCursor(pull.optString("next_cursor", database.getSyncCursor()))
+            if (pull.optBoolean("has_more", false)) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
                 V25SessionStore(applicationContext).clear()
