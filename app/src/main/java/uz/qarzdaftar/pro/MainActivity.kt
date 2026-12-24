@@ -408,8 +408,10 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             if (pendingId != null) {
                 // Preserve the first enqueue timestamp so a customer upsert cannot
                 // drift behind its dependent financial transactions in the outbox.
-                db.execSQL("UPDATE sync_outbox SET payload_json = ? WHERE operation_id = ?",
-                    arrayOf(payload.toString(), pendingId))
+                db.execSQL(
+                    "UPDATE sync_outbox SET payload_json = ?, next_attempt_at = 0, attempt_count = 0, last_error = NULL WHERE operation_id = ?",
+                    arrayOf(payload.toString(), pendingId)
+                )
                 return
             }
         }
