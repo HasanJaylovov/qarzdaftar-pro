@@ -39,7 +39,7 @@ class V25AuthRepository(private val context: Context) {
         val now = System.currentTimeMillis() / 1000L
         if (now < current.savedAtEpochSeconds + current.expiresIn - 60L) return@withContext current
         if (current.refreshToken.isBlank()) {
-            sessions.clear()
+            android.util.Log.w("QarzFyAuth", "Access token expired and no refresh token is stored; preserving offline session")
             return@withContext null
         }
         try {
@@ -49,6 +49,7 @@ class V25AuthRepository(private val context: Context) {
                 // Keep the encrypted local session. A rejected refresh token must not
                 // silently sign the user out or erase the offline workspace. Sync is
                 // paused until the user authenticates again; login replaces this session.
+                android.util.Log.e("QarzFyAuth", "Refresh rejected (HTTP ${error.statusCode}); encrypted session retained")
                 null
             } else throw error
         }
