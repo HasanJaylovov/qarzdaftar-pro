@@ -12,8 +12,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.db import get_db
-from app.models import AuditLog, DevicePairingChallenge, Membership, Role, Store, SyncChange, SyncDevice, SyncOperation, SyncRecord
+from app.models import AuditLog, DevicePairingChallenge, Membership, Role, Store, SyncChange, SyncDevice, SyncOperation, SyncRecord, User
+from app.schemas import AuthResponse
+from app.security import create_access_token, create_refresh_token, hash_password
 from app.sync_projection import project_sync_operation
 from app.sync_validation import validate_sync_payload
 from app.tenancy import TenantContext, has_permission, require_roles, require_tenant
@@ -216,14 +219,16 @@ async def create_pairing_code(
     return PairingCodeRead(code=code, expires_at=expires_at)
 
 
-@router.post("/devices/pair", response_model=DeviceRead)
+@router.post("/devices/pair", response_model=AuthResponse)
 async def pair_cashier_device(
     payload: DevicePairRequest,
-    ctx: TenantContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ):
-    if ctx.role != "cashier":
-        raise HTTPException(status_code=403, detail="Only a cashier account can redeem a pairing code")
+    """
+    Redeem an owner-issued, short-lived code without asking the cashier for a phone
+    number or password. The code itself authorizes creation of a restricted cashier
+    identity and binds this device to the owner's store.
+    """
     now = datetime.now(timezone.utc)
     digest = hashlib.sha256(payload.code.encode("ascii")).hexdigest()
     challenge = await db.scalar(
@@ -237,18 +242,10 @@ async def pair_cashier_device(
     )
     if challenge is None:
         raise HTTPException(status_code=400, detail="Pairing code is invalid, expired, or already used")
-    if ctx.store_id != challenge.store_id:
-        raise HTTPException(status_code=403, detail="Pairing code belongs to a different store")
-    membership = await db.scalar(
-        select(Membership).where(
-            Membership.store_id == challenge.store_id,
-            Membership.user_id == ctx.user_id,
-            Membership.is_blocked.is_(False),
-            Membership.role == Role.cashier,
-        )
-    )
-    if membership is None:
-        raise HTTPException(status_code=403, detail="This cashier account is not authorized for that store")
+
+    store = await db.scalar(select(Store).where(Store.id == challenge.store_id).with_for_update())
+    if store is None or not store.is_active:
+        raise HTTPException(status_code=403, detail="The owner's store is not active")
     owner_membership = await db.scalar(
         select(Membership).where(
             Membership.store_id == challenge.store_id,
@@ -257,42 +254,91 @@ async def pair_cashier_device(
             Membership.role == Role.owner,
         )
     )
-    if owner_membership is None:
+    owner = await db.scalar(
+        select(User).where(User.id == challenge.owner_user_id, User.is_active.is_(True))
+    )
+    if owner_membership is None or owner is None:
         raise HTTPException(status_code=403, detail="The owner authorization for this pairing code is no longer valid")
-    existing = await db.scalar(
+
+    device = await db.scalar(
         select(SyncDevice).where(
             SyncDevice.store_id == challenge.store_id,
             SyncDevice.device_id == payload.device_id,
-        )
+        ).with_for_update()
     )
-    if existing is not None and not existing.is_revoked and existing.user_id != ctx.user_id:
-        raise HTTPException(status_code=409, detail="This device is already linked to another account")
-    if existing is not None:
-        existing.user_id = ctx.user_id
-        existing.app_version = payload.app_version
-        existing.device_name = payload.device_name
-        existing.is_revoked = False
-        existing.last_seen_at = now
-    else:
-        existing = SyncDevice(
-            store_id=challenge.store_id, device_id=payload.device_id,
-            user_id=ctx.user_id, app_version=payload.app_version,
+    cashier_user = None
+    membership = None
+    if device is not None:
+        cashier_user = await db.scalar(
+            select(User).where(User.id == device.user_id, User.is_active.is_(True))
+        )
+        membership = await db.scalar(
+            select(Membership).where(
+                Membership.store_id == challenge.store_id,
+                Membership.user_id == device.user_id,
+                Membership.role == Role.cashier,
+                Membership.is_blocked.is_(False),
+            )
+        )
+        if not device.is_revoked and (cashier_user is None or membership is None):
+            raise HTTPException(status_code=409, detail="This device is already linked to an invalid cashier account")
+
+    if cashier_user is None or membership is None:
+        # User.phone is a required legacy identity column. Generate a private,
+        # non-contact identifier; it is never requested from or shown to the cashier.
+        internal_phone = "K" + secrets.token_hex(12)[:23]
+        cashier_user = User(
+            phone=internal_phone,
+            full_name=("Kassir · " + (payload.device_name or "Qurilma"))[:160],
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+        )
+        db.add(cashier_user)
+        await db.flush()
+        membership = Membership(
+            store_id=challenge.store_id,
+            user_id=cashier_user.id,
+            role=Role.cashier,
+        )
+        db.add(membership)
+        await db.flush()
+
+    if device is None:
+        device = SyncDevice(
+            store_id=challenge.store_id,
+            device_id=payload.device_id,
+            user_id=cashier_user.id,
+            app_version=payload.app_version,
             device_name=payload.device_name,
         )
-        db.add(existing)
+        db.add(device)
+    else:
+        if not device.is_revoked and device.user_id != cashier_user.id:
+            raise HTTPException(status_code=409, detail="This device is already linked to another cashier")
+        device.user_id = cashier_user.id
+        device.app_version = payload.app_version
+        device.device_name = payload.device_name
+        device.is_revoked = False
+        device.last_seen_at = now
+
     challenge.used_at = now
     db.add(AuditLog(
-        store_id=challenge.store_id, actor_user_id=ctx.user_id,
-        action="device.pair", entity_type="sync_device",
+        store_id=challenge.store_id,
+        actor_user_id=challenge.owner_user_id,
+        action="device.pair",
+        entity_type="sync_device",
         entity_id=str(payload.device_id),
-        details=json.dumps({"owner_user_id": str(challenge.owner_user_id), "device_name": payload.device_name}),
+        details=json.dumps({"cashier_user_id": str(cashier_user.id), "device_name": payload.device_name}),
     ))
     await db.commit()
-    return DeviceRead(
-        device_id=existing.device_id, app_version=existing.app_version,
-        device_name=existing.device_name, registered=True,
+    return AuthResponse(
+        access_token=create_access_token(cashier_user.id, challenge.store_id, Role.cashier.value),
+        refresh_token=create_refresh_token(cashier_user.id, challenge.store_id, Role.cashier.value),
+        expires_in=settings.access_token_minutes * 60,
+        refresh_expires_in=settings.refresh_token_days * 86400,
+        user_id=cashier_user.id,
+        store_id=challenge.store_id,
+        role=Role.cashier.value,
     )
-
 
 @router.post("/devices", response_model=DeviceRead)
 async def register_device(
