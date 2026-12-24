@@ -5236,8 +5236,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCashierPairingScreen(session: V25AuthClient.Session) {
+        // Owner phones generate the invitation code; only the receiving cashier phone redeems it.
+        // Route owner calls to the owner-side device manager instead of showing a cashier-only warning.
+        if (session.role.equals("owner", ignoreCase = true)) {
+            openDevicePairing()
+            return
+        }
         if (!session.role.equals("cashier", ignoreCase = true)) {
-            Toast.makeText(this, "Ulash kodi faqat kassir akkaunti uchun.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Kassir ulash faqat asosiy do‘kon egasi yoki kassir qurilmasidan bajariladi.", Toast.LENGTH_LONG).show()
             return
         }
         val prefsSync = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
