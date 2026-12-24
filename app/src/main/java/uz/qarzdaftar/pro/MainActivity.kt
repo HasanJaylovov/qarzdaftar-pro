@@ -616,8 +616,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     fun getPendingSyncCount(): Int {
         return android.database.DatabaseUtils.longForQuery(
             readableDatabase,
-            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending'",
-            null
+            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending' AND next_attempt_at <= ?",
+            arrayOf(System.currentTimeMillis().toString())
         ).toInt()
     }
 
