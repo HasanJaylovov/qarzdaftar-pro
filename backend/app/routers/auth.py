@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.db import get_db
 from app.models import CashRegister, Membership, Role, Store, User
-from app.schemas import AuthResponse, LoginRequest, OwnerRegister, StoreChoice
-from app.security import DUMMY_HASH, create_access_token, hash_password, verify_password
+from app.schemas import AuthResponse, LoginRequest, OwnerRegister, RefreshRequest, StoreChoice
+from app.security import DUMMY_HASH, create_access_token, create_refresh_token, decode_refresh_token, hash_password, verify_password
 from app.services.legacy_admin import (
     LegacyAdminClient,
     LegacyAdminNotConfigured,
@@ -24,7 +24,9 @@ SUBSCRIPTION_CACHE_TTL = timedelta(minutes=5)
 def _auth_response(user: User, membership: Membership) -> AuthResponse:
     return AuthResponse(
         access_token=create_access_token(user.id, membership.store_id, membership.role.value),
+        refresh_token=create_refresh_token(user.id, membership.store_id, membership.role.value),
         expires_in=settings.access_token_minutes * 60,
+        refresh_expires_in=settings.refresh_token_days * 86400,
         user_id=user.id,
         store_id=membership.store_id,
         role=membership.role.value,
@@ -224,3 +226,37 @@ async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
             for m, s in memberships
         ]
     return _auth_response(user, memberships[0][0])
+
+
+@router.post("/refresh", response_model=AuthResponse)
+async def refresh_session(payload: RefreshRequest, db: AsyncSession = Depends(get_db)):
+    unauthorized = HTTPException(status_code=401, detail="Refresh session is invalid or expired")
+    try:
+        claims = decode_refresh_token(payload.refresh_token)
+        user_id, store_id = UUID(claims["sub"]), UUID(claims["store_id"])
+    except Exception:
+        raise unauthorized
+
+    result = await db.execute(
+        select(User, Membership, Store)
+        .join(Membership, Membership.user_id == User.id)
+        .join(Store, Store.id == Membership.store_id)
+        .where(
+            User.id == user_id,
+            User.is_active.is_(True),
+            Membership.store_id == store_id,
+            Membership.is_blocked.is_(False),
+        )
+    )
+    row = result.first()
+    if row is None:
+        raise unauthorized
+    user, membership, store = row
+
+    if settings.legacy_admin_enabled:
+        if not await _refresh_subscription_if_needed(db, store):
+            raise HTTPException(status_code=403, detail="No active store subscription")
+    elif not store.is_active:
+        raise HTTPException(status_code=403, detail="No active store subscription")
+
+    return _auth_response(user, membership)
