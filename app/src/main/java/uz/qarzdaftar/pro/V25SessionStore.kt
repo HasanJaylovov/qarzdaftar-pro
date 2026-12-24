@@ -69,7 +69,11 @@ class V25SessionStore(context: Context) {
             val refreshToken = json.optString("refresh_token", "")
             val refreshExpiresIn = json.optLong("refresh_expires_in", 0L)
             val savedAt = json.getLong("saved_at_epoch_seconds")
-            if (refreshToken.isBlank() || refreshExpiresIn <= 0L || System.currentTimeMillis() / 1000L >= savedAt + refreshExpiresIn) {
+            val now = System.currentTimeMillis() / 1000L
+            val accessExpired = now >= savedAt + expiresIn
+            val refreshExpired = refreshToken.isNotBlank() &&
+                (refreshExpiresIn <= 0L || now >= savedAt + refreshExpiresIn)
+            if (accessExpired && (refreshToken.isBlank() || refreshExpired)) {
                 clear()
                 return null
             }
