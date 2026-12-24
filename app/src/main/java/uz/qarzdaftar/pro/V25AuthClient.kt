@@ -98,8 +98,8 @@ class V25AuthClient(
             userId = obj.getString("user_id"),
             storeId = obj.getString("store_id"),
             role = obj.getString("role"),
-            refreshToken = obj.getString("refresh_token"),
-            refreshExpiresIn = obj.getLong("refresh_expires_in"),
+            refreshToken = obj.optString("refresh_token", ""),
+            refreshExpiresIn = obj.optLong("refresh_expires_in", 0L),
             savedAtEpochSeconds = System.currentTimeMillis() / 1000L
         )
     }
