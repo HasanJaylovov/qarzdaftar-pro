@@ -67,7 +67,7 @@ class V25AuthClient(
             .put("device_id", deviceId)
             .put("app_version", "25.0")
             .put("device_name", deviceName.take(120))
-        return parseSession(request("/api/v1/sync/devices/pair", body))
+        return parseSession(request("/api/v1/sync/devices/redeem", body))
     }
 
     fun refresh(refreshToken: String): Session {
