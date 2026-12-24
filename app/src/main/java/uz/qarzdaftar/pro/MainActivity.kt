@@ -924,8 +924,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         // Resolve by both mapped SQLite id and stable remote tx_id. Never
                         // drop an incoming ledger entry merely because an identity map exists.
                         val existingTx = db.rawQuery(
-                            "SELECT id, tx_id FROM transactions WHERE id = ? OR tx_id = ? LIMIT 1",
-                            arrayOf(mappedLocalId ?: "", remoteId)
+                            "SELECT id, tx_id FROM transactions WHERE id = ? OR tx_id = ? OR tx_id = ? LIMIT 1",
+                            arrayOf(mappedLocalId ?: "", remoteId, mappedLocalId ?: "")
                         )
                         val existingRowId = if (existingTx.moveToFirst()) existingTx.getString(0) else null
                         existingTx.close()
