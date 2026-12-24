@@ -7011,7 +7011,7 @@ $sheetsXml  </sheets>
                 )
                 if (relationshipId.isNullOrBlank()) {
                     for (index in 0 until parser.attributeCount) {
-                        if (parser.getAttributeName(index).endsWith(":id")) {
+                        if (parser.getAttributeName(index) == "id" && parser.getAttributeNamespace(index).isNotBlank()) {
                             relationshipId = parser.getAttributeValue(index)
                             break
                         }
