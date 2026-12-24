@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -75,7 +75,10 @@ async def project_sync_operation(
         # compensating ledger entry rather than rewriting history.
         existing_transaction = await db.scalar(select(FinancialTransaction).where(
             FinancialTransaction.store_id == store_id,
-            FinancialTransaction.legacy_tx_id == local_id,
+            or_(
+                FinancialTransaction.legacy_tx_id == local_id,
+                FinancialTransaction.idempotency_key == f"sync:transaction:{local_id}",
+            ),
         ).with_for_update())
         if existing_transaction is not None:
             incoming_amount = _decimal(payload, "amount")
