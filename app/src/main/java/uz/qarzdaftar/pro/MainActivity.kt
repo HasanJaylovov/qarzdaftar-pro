@@ -7678,7 +7678,7 @@ $sheetsXml  </sheets>
                             .putBoolean("is_logged_in", true)
                             .putString("user_phone", ph)
                             .putString("store_id", session.storeId)
-                            .putString("store_name", savedStore)
+                            .putString("store_name", storeName)
                             .putString("owner_name", ownerName)
                             .putString("store_category", savedCat)
                             .putString("store_country", savedCountry).apply()
