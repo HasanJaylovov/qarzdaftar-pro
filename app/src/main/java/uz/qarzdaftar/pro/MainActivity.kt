@@ -6227,7 +6227,7 @@ class MainActivity : AppCompatActivity() {
                     val desc = row.getOrNull(7)?.trim() ?: ""
                     val st = row.getOrNull(8)?.trim() ?: "Faol"
                     if (pName.isNotEmpty() && amt != 0L) {
-                        db.insertTransactionDirect(txId, pName, pPhone, amt = amt, currency = cur, note = desc, date = date, dueDate = "", status = st, isSupplier = true, smsEnabled = false)
+                        db.insertTransactionDirect(txId, pName, pPhone, kind = kind, amount = amt, currency = cur, note = desc, date = date, dueDate = "", status = st, isSupplier = true, smsEnabled = false)
                         importedRows++
                     }
                 }
