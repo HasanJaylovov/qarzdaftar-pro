@@ -85,7 +85,22 @@ class V25SyncWorker(
                             )
                             handled.add(operationId)
                         }
-                        "conflict", "rejected" -> {
+                        "conflict" -> {
+                            val serverError = result.optString("error").ifBlank { "Server reported a sync conflict" }
+                            val serverVersion = result.optInt("version", -1)
+                            if (operation.entityType == "transaction" &&
+                                serverError.contains("Version mismatch", ignoreCase = true) &&
+                                serverVersion >= 0
+                            ) {
+                                database.rebaseSyncOperation(operationId, serverVersion, serverError)
+                                Log.w("QarzFySync", "Rebased transaction status update ${operation.localId} to server version $serverVersion")
+                            } else {
+                                database.markSyncOperationConflict(operationId, serverError)
+                                Log.e("QarzFySync", "Sync conflict ${operation.entityType}/${operation.localId}: $serverError")
+                            }
+                            handled.add(operationId)
+                        }
+                        "rejected" -> {
                             val serverError = result.optString("error").ifBlank { "Server rejected this sync operation" }
                             database.markSyncOperationConflict(operationId, serverError)
                             Log.e("QarzFySync", "Rejected ${operation.entityType}/${operation.localId}: $serverError")
@@ -98,7 +113,7 @@ class V25SyncWorker(
                     return@withContext Result.retry()
                 }
             }
-            val hasMorePending = pending.size >= 50
+            val hasMorePending = pending.size >= 50 || database.getPendingSyncCount() > 0
 
             // Pull first, then immediately wake the owner SIM gateway. This ensures
             // newly synchronized cashier debts are followed by an SMS queue poll.
