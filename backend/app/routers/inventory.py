@@ -44,7 +44,7 @@ async def list_products(ctx: TenantContext = Depends(require_permission("view_pr
 
 @router.post("", response_model=ProductRead, status_code=201)
 async def create_product(payload: ProductCreate, ctx: TenantContext = Depends(require_permission("manage_products", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
-    product = Product(store_id=ctx.store_id, name=payload.name.strip(), sku=payload.sku, unit=payload.unit, quantity=payload.quantity, sale_price=payload.sale_price)
+    product = Product(store_id=ctx.store_id, name=payload.name.strip(), sku=payload.sku, barcode=payload.barcode, unit=payload.unit, quantity=payload.quantity, sale_price=payload.sale_price)
     db.add(product)
     await db.commit()
     await db.refresh(product)
