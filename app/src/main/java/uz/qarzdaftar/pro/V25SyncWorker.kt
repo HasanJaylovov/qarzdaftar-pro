@@ -41,6 +41,8 @@ class V25SyncWorker(
             }
 
             val database = QarzFyDatabase(applicationContext)
+            // Only the owner phone performs the one-time, idempotent import of legacy local debts.
+            val legacyQueued = if (session.role == "owner") database.enqueueLegacyDebtSyncBatch(50) else 0
             val pending = database.getPendingSyncOperations(50)
             if (pending.isNotEmpty()) {
                 val results = client.push(session.accessToken, deviceId, pending)
@@ -67,7 +69,11 @@ class V25SyncWorker(
                         }
                     }
                 }
-                if (handled.size < pending.size || pending.size >= 50) return@withContext Result.retry()
+                if (handled.size < pending.size) return@withContext Result.retry()
+                if (pending.size >= 50) {
+                    V25SyncScheduler.continueAfterCurrent(applicationContext)
+                    return@withContext Result.success()
+                }
             }
 
             if (!SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
@@ -80,7 +86,14 @@ class V25SyncWorker(
             val changes = pull.optJSONArray("changes") ?: JSONArray()
             database.applyRemoteSyncChanges(changes)
             database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
-            if (pull.optBoolean("has_more", false)) Result.retry() else Result.success()
+            when {
+                pull.optBoolean("has_more", false) -> Result.retry()
+                legacyQueued > 0 -> {
+                    V25SyncScheduler.continueAfterCurrent(applicationContext)
+                    Result.success()
+                }
+                else -> Result.success()
+            }
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
                 if (activeSession?.role != "owner") {
@@ -123,6 +136,15 @@ object V25SyncScheduler {
             .build()
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(IMMEDIATE_NAME, ExistingWorkPolicy.KEEP, request)
+    }
+
+    fun continueAfterCurrent(context: Context) {
+        val request = OneTimeWorkRequestBuilder<V25SyncWorker>()
+            .setInitialDelay(20, TimeUnit.SECONDS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build()
+        WorkManager.getInstance(context.applicationContext).enqueue(request)
     }
 
     fun stop(context: Context) {
