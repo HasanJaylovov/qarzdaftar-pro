@@ -564,7 +564,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                 "id = ?", arrayOf(mappedLocalId))
                             "product" -> db.delete("products", "id = ?", arrayOf(mappedLocalId))
                         }
-                        if (entityType in setOf("client", "product")) {
+                        // Keep the client identity mapping when archived: a later restore
+                        // must reactivate the same local row rather than creating a duplicate.
+                        if (entityType == "product") {
                             db.delete("sync_local_identity", "entity_type = ? AND local_row_id = ?", arrayOf(entityType, mappedLocalId))
                         }
                     }
