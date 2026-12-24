@@ -19,7 +19,7 @@ android {
         targetSdk 34
         versionCode 240
         versionName "24.0-RemotePythonAnywhereAdminSync"
-        buildConfigField "String", "API_BASE_URL", "\"\${qarzfyApiBaseUrl}\""
+        buildConfigField "String", "API_BASE_URL", "\"${qarzfyApiBaseUrl}\""
     }
 
     buildTypes {
