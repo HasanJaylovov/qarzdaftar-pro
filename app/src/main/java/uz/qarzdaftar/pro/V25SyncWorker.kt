@@ -81,11 +81,11 @@ class V25SyncWorker(
                     Log.e("QarzFySync", "Server response omitted ${pending.size - handled.size} sync operation result(s)")
                     return@withContext Result.retry()
                 }
-                if (pending.size >= 50) {
-                    V25SyncScheduler.continueAfterCurrent(applicationContext)
-                    return@withContext Result.success()
-                }
+                // Always pull remote changes even when the owner has a large
+                // legacy-import backlog. Otherwise outgoing batches can starve
+                // incoming cashier debts indefinitely.
             }
+            val hasMorePending = pending.size >= 50
 
             val cursorScope = session.storeId + "_" + session.userId
             val currentCursor = database.getSyncCursor(cursorScope)
@@ -101,7 +101,7 @@ class V25SyncWorker(
             }
             when {
                 pull.optBoolean("has_more", false) -> Result.retry()
-                legacyQueued > 0 -> {
+                hasMorePending || legacyQueued > 0 -> {
                     V25SyncScheduler.continueAfterCurrent(applicationContext)
                     Result.success()
                 }
