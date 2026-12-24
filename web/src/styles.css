@@ -79,3 +79,16 @@ input{width:100%;border:1px solid #2b3d50;background:#0d1725;color:#f2f7fb;borde
 @media(max-width:850px){.pos-layout{grid-template-columns:1fr}.pos-product-grid{max-height:360px}}
 @media(max-width:480px){.pos-payment-grid{grid-template-columns:1fr}.pos-receipt{align-items:flex-start;flex-direction:column}}
 @media print{body{background:white;color:black}.topbar,.welcome,.module-nav,.metric-grid,.currency-summary,.error,.notice,.pos-products,.pos-sales-history,.pos-checkout form,.pos-checkout h3{display:none!important}.dashboard{padding:0}.dashboard[data-view="pos"] .panel[data-module="pos"]{display:block!important;border:0;background:white;color:black}.pos-checkout{border:0;background:white;color:black}.pos-cart-row,.pos-total{color:black;border-color:#ddd}.pos-total strong,.pos-cart-row strong{color:black}}
+
+
+/* POS is a first-class action on the dashboard home screen */
+.home-pos-launch{width:100%;display:flex;align-items:center;gap:14px;text-align:left;margin:0 0 20px;padding:18px 20px;border:1px solid #587543;border-radius:16px;background:linear-gradient(105deg,#1c342d,#142638 70%);color:#edf7e7}
+.home-pos-launch:hover{border-color:#b6ed70;background:linear-gradient(105deg,#244233,#192e40)}
+.home-pos-icon{display:grid;place-items:center;width:46px;height:46px;border-radius:13px;background:#b6ed70;color:#102014;font-size:25px;font-weight:900}
+.home-pos-launch>span:nth-child(2){display:grid;gap:4px;flex:1}
+.home-pos-launch strong{font-size:14px;letter-spacing:.08em;color:#c8f28f}
+.home-pos-launch small{font-size:11px;color:#a9bac9}
+.home-pos-launch>b{font-size:24px;color:#c8f28f}
+.pos-scanner-label{display:grid;gap:7px;margin-bottom:5px;color:#c8f28f;font-size:11px;font-weight:800;letter-spacing:.04em}
+.pos-scanner-label input{border:1px solid #8bad62;background:#101f2d;font-size:15px;padding:15px}
+.pos-scanner-hint{margin:0 0 12px;color:#91a3b6;font-size:10px;line-height:1.5}
