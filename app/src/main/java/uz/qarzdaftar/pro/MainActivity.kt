@@ -20,6 +20,8 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Environment
 import android.os.StrictMode
 import android.provider.MediaStore
@@ -122,7 +124,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 9) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 10) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -312,6 +314,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             // so existing installations initialize them from the server. Existing
             // identity maps make this replay idempotent; financial rows are not duplicated.
             db.delete("sync_metadata", "key LIKE 'pull_cursor_%'", null)
+        }
+        if (oldVersion < 10 && newVersion >= 10) {
+            // Re-submit operations previously rejected by the old cashier permission
+            // rule. Server idempotency prevents duplicate financial records.
+            db.execSQL("UPDATE sync_outbox SET state = 'pending', next_attempt_at = 0, last_error = NULL WHERE state = 'conflict'")
         }
     }
 
@@ -1424,6 +1431,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 }
 
 class MainActivity : AppCompatActivity() {
+    private val v25ForegroundSyncHandler = Handler(Looper.getMainLooper())
+    private val v25ForegroundSyncPoll = object : Runnable {
+        override fun run() {
+            if (V25SessionStore(this@MainActivity).load() != null) {
+                V25SyncScheduler.kick(this@MainActivity)
+                v25ForegroundSyncHandler.postDelayed(this, 30_000L)
+            }
+        }
+    }
     private var isRemoteSyncRunning = false
     private val remoteAdminBaseUrl = "https://hasanjaylovov.pythonanywhere.com"
     private var lastBackgroundTimestampMs = 0L
@@ -1558,6 +1574,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        v25ForegroundSyncHandler.removeCallbacks(v25ForegroundSyncPoll)
         lastBackgroundTimestampMs = System.currentTimeMillis()
         lastInteractionTimeMs = System.currentTimeMillis()
         CoroutineScope(Dispatchers.IO).launch {
@@ -1583,6 +1600,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (V25SessionStore(this).load() != null) {
+            v25ForegroundSyncHandler.removeCallbacks(v25ForegroundSyncPoll)
+            v25ForegroundSyncHandler.postDelayed(v25ForegroundSyncPoll, 30_000L)
+        }
         if (!SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
             OwnerPhoneSmsScheduler.start(this)
         }
