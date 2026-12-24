@@ -5317,7 +5317,6 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.DKGRAY)
         }
         dialog.show()
-        panel.addView(connectButton)
     }
 
     private fun openDevicePairing() {
@@ -7812,6 +7811,9 @@ $sheetsXml  </sheets>
                             .putString("store_category", savedCat)
                             .putString("store_country", savedCountry).apply()
                         renderMainWorkspace()
+                        if (session.role.equals("cashier", ignoreCase = true)) {
+                            showCashierPairingScreen(session)
+                        }
                     } catch (error: Throwable) {
                         Toast.makeText(this@MainActivity, error.message ?: "Kirish amalga oshmadi", Toast.LENGTH_LONG).show()
                     }
