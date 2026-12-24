@@ -13,6 +13,7 @@ from app.db import get_db
 from app.models import (
     AuditLog, CashEntry, CashRegister, Client, FinancialTransaction,
     PosSale, PosSaleItem, PosSalePayment, Product, SmsOutbox, Store,
+    SyncChange, SyncRecord,
 )
 from app.tenancy import TenantContext, require_permission
 
@@ -145,6 +146,9 @@ async def create_sale(
     if paid_total != total:
         raise HTTPException(status_code=422, detail="To‘lovlar yig‘indisi savdo jami bilan teng bo‘lishi kerak")
 
+    # Serialize POS feed writes with offline sync pushes so pull cursors stay ordered.
+    await db.scalar(select(Store).where(Store.id == ctx.store_id).with_for_update())
+
     sale_id = uuid4()
     receipt_no = f"QF-{sale_id.hex[:10].upper()}"
     sale = PosSale(
@@ -159,6 +163,42 @@ async def create_sale(
         unit_price = product.sale_price
         unit_cost = product.cost_price
         product.quantity -= quantity
+        # Publish the new stock level to every registered Android device.
+        product_sync_id = product.local_id or f"web-{product.id}"
+        if product.local_id is None:
+            product.local_id = product_sync_id
+        current_sync = await db.scalar(select(SyncRecord).where(
+            SyncRecord.store_id == ctx.store_id,
+            SyncRecord.entity_type == "product",
+            SyncRecord.local_id == product_sync_id,
+        ).with_for_update())
+        sync_payload = {
+            "name": product.name,
+            "barcode": product.barcode,
+            "sku": product.sku,
+            "quantity": str(product.quantity),
+            "unit": product.unit,
+            "cost_price": str(product.cost_price),
+            "sale_price": str(product.sale_price),
+            "currency": product.currency,
+            "supplier": product.supplier,
+        }
+        sync_version = current_sync.version + 1 if current_sync else 1
+        if current_sync is None:
+            db.add(SyncRecord(
+                store_id=ctx.store_id, entity_type="product",
+                local_id=product_sync_id, payload=sync_payload,
+                version=sync_version, is_deleted=False,
+            ))
+        else:
+            current_sync.payload = sync_payload
+            current_sync.version = sync_version
+            current_sync.is_deleted = False
+        db.add(SyncChange(
+            store_id=ctx.store_id, entity_type="product",
+            local_id=product_sync_id, version=sync_version,
+            payload=sync_payload, is_deleted=False,
+        ))
         db.add(PosSaleItem(
             id=uuid4(), sale_id=sale_id, store_id=ctx.store_id,
             product_id=product.id, product_name=product.name, sku=product.sku,
