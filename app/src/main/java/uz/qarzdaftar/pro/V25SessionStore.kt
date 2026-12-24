@@ -35,6 +35,8 @@ class V25SessionStore(context: Context) {
             .put("user_id", session.userId)
             .put("store_id", session.storeId)
             .put("role", session.role)
+            .put("refresh_token", session.refreshToken)
+            .put("refresh_expires_in", session.refreshExpiresIn)
             .put("saved_at_epoch_seconds", System.currentTimeMillis() / 1000L)
             .toString()
             .toByteArray(Charsets.UTF_8)
@@ -64,8 +66,14 @@ class V25SessionStore(context: Context) {
             val json = JSONObject(String(cipher.doFinal(encrypted), Charsets.UTF_8))
 
             val expiresIn = json.getLong("expires_in")
+            val refreshToken = json.optString("refresh_token", "")
+            val refreshExpiresIn = json.optLong("refresh_expires_in", 0L)
             val savedAt = json.getLong("saved_at_epoch_seconds")
-            if (System.currentTimeMillis() / 1000L >= savedAt + expiresIn) {
+            val now = System.currentTimeMillis() / 1000L
+            val accessExpired = now >= savedAt + expiresIn
+            val refreshExpired = refreshToken.isNotBlank() &&
+                (refreshExpiresIn <= 0L || now >= savedAt + refreshExpiresIn)
+            if (accessExpired && (refreshToken.isBlank() || refreshExpired)) {
                 clear()
                 return null
             }
@@ -75,7 +83,10 @@ class V25SessionStore(context: Context) {
                 expiresIn = expiresIn,
                 userId = json.getString("user_id"),
                 storeId = json.getString("store_id"),
-                role = json.getString("role")
+                role = json.getString("role"),
+                refreshToken = refreshToken,
+                refreshExpiresIn = refreshExpiresIn,
+                savedAtEpochSeconds = savedAt
             )
         } catch (_: Exception) {
             clear()

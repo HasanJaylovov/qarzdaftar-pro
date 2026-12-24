@@ -6,6 +6,7 @@ def test_core_api_routes_are_registered():
     expected = {
         "/api/v1/auth/register",
         "/api/v1/auth/login",
+        "/api/v1/auth/refresh",
         "/api/v1/members",
         "/api/v1/clients",
         "/api/v1/transactions/debt",

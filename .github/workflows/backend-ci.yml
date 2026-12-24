@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - feature/qarzfy-v25-online
+      - feature/qarzfy-admin-bridge
+      - feature/qarzfy-owner-phone-sms-gateway
   pull_request:
     paths:
       - "backend/**"

@@ -1,13 +1,13 @@
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    AuditLog, CashEntry, Client, ClientOpeningBalance, Employee,
-    FinancialTransaction, Product,
+    AuditLog, CashEntry, CashRegister, Client, ClientOpeningBalance, Employee, SmsOutbox,
+    FinancialTransaction, Product, Store,
 )
 
 
@@ -88,6 +88,21 @@ async def project_sync_operation(
         )
         db.add(transaction)
         await db.flush()
+        phone = (payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone or "").strip()
+        if transaction.kind == "debt" and phone and payload.get("sms_enabled", True) is not False:
+            store = await db.scalar(select(Store).where(Store.id == store_id))
+            db.add(SmsOutbox(
+                id=uuid4(),
+                store_id=store_id,
+                transaction_id=transaction.id,
+                phone=phone,
+                message=(
+                    f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
+                    f"{transaction.amount} {transaction.currency} qarz yozildi. "
+                    "Savollar bo‘lsa, do‘kon bilan bog‘laning."
+                ),
+                status="queued",
+            ))
         domain_id = str(transaction.id)
 
     else:
@@ -175,8 +190,35 @@ async def project_sync_operation(
         elif entity_type == "cash_entry":
             if row is not None:
                 raise ValueError("Cash entries are append-only and cannot be replaced")
+            register_id = payload.get("register_id")
+            if register_id:
+                register = await db.scalar(select(CashRegister).where(
+                    CashRegister.id == UUID(str(register_id)),
+                    CashRegister.store_id == store_id,
+                    CashRegister.is_active.is_(True),
+                ))
+            else:
+                register = await db.scalar(select(CashRegister).where(
+                    CashRegister.store_id == store_id,
+                    CashRegister.is_default.is_(True),
+                    CashRegister.is_active.is_(True),
+                ))
+            if register is None and not register_id:
+                # Compatibility for stores created before multi-register onboarding
+                # and for test/seeded stores: create the store's default register once.
+                register = CashRegister(
+                    store_id=store_id,
+                    name="Asosiy kassa",
+                    is_default=True,
+                    is_active=True,
+                    created_by=actor_user_id,
+                )
+                db.add(register)
+                await db.flush()
+            if register is None:
+                raise ValueError("Selected cash register is unavailable or inactive")
             row = CashEntry(
-                store_id=store_id, local_id=local_id,
+                store_id=store_id, register_id=register.id, local_id=local_id,
                 amount=_decimal(payload, "amount"), currency=payload["currency"],
                 direction=payload["direction"], category=payload["category"].strip(),
                 payment_type=payload.get("payment_type"), note=payload.get("note"),

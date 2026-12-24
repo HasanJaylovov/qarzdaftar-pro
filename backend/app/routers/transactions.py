@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -6,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import AuditLog, Client, FinancialTransaction, Store
+from app.models import AuditLog, Client, FinancialTransaction, SmsOutbox, Store
 from app.tenancy import TenantContext, has_permission, require_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -38,7 +39,7 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
         if not _same_operation(existing, payload):
             raise HTTPException(status_code=409, detail="Idempotency key was already used for another operation")
         return existing
-    client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id))
+    client = await db.scalar(select(Client).where(Client.id == payload.client_id, Client.store_id == ctx.store_id, Client.is_active.is_(True)))
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
@@ -46,6 +47,20 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
     entry_id = uuid4()
     entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, currency=currency, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
     db.add(entry)
+    if payload.kind == "debt" and client.phone and client.phone.strip():
+        sms_message = (
+            f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
+            f"{payload.amount} {currency} qarz yozildi. "
+            "Savollar bo‘lsa, do‘kon bilan bog‘laning."
+        )
+        db.add(SmsOutbox(
+            id=uuid4(),
+            store_id=ctx.store_id,
+            transaction_id=entry_id,
+            phone=client.phone.strip(),
+            message=sms_message,
+            status="queued",
+        ))
     db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry_id), details='{"source":"api"}'))
     try:
         await db.commit()
@@ -71,6 +86,79 @@ async def create_payment(payload: TransactionCreate, idempotency_key: str = Head
     if payload.kind != "payment":
         raise HTTPException(status_code=422, detail="kind must be payment")
     return await _create_entry(payload, idempotency_key, ctx, db)
+
+@router.post("/{transaction_id}/reverse", response_model=TransactionRead, status_code=status.HTTP_201_CREATED)
+async def reverse_transaction(
+    transaction_id: UUID,
+    ctx: TenantContext = Depends(require_roles("owner", "manager")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Append a compensating ledger entry; never delete or mutate the original."""
+    original = await db.scalar(
+        select(FinancialTransaction)
+        .where(
+            FinancialTransaction.id == transaction_id,
+            FinancialTransaction.store_id == ctx.store_id,
+        )
+        .with_for_update()
+    )
+    if original is None:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    if original.idempotency_key.startswith("reverse:"):
+        raise HTTPException(status_code=409, detail="A reversal entry cannot itself be reversed")
+
+    reversal_key = f"reverse:{original.id}"
+    existing = await db.scalar(
+        select(FinancialTransaction).where(
+            FinancialTransaction.store_id == ctx.store_id,
+            FinancialTransaction.idempotency_key == reversal_key,
+        )
+    )
+    if existing is not None:
+        return existing
+
+    reversal = FinancialTransaction(
+        id=uuid4(),
+        store_id=ctx.store_id,
+        client_id=original.client_id,
+        amount=original.amount,
+        currency=original.currency,
+        kind="payment" if original.kind == "debt" else "debt",
+        idempotency_key=reversal_key,
+        created_by=ctx.user_id,
+        note=f"Bekor qilish: {original.id}",
+    )
+    db.add(reversal)
+    db.add(AuditLog(
+        store_id=ctx.store_id,
+        actor_user_id=ctx.user_id,
+        action="transaction.reverse",
+        entity_type="transaction",
+        entity_id=str(original.id),
+        details=json.dumps({
+            "original_transaction_id": str(original.id),
+            "reversal_transaction_id": str(reversal.id),
+            "amount": str(original.amount),
+            "currency": original.currency,
+        }, ensure_ascii=False),
+    ))
+    try:
+        await db.commit()
+        await db.refresh(reversal)
+    except IntegrityError:
+        await db.rollback()
+        existing = await db.scalar(
+            select(FinancialTransaction).where(
+                FinancialTransaction.store_id == ctx.store_id,
+                FinancialTransaction.idempotency_key == reversal_key,
+            )
+        )
+        if existing is not None:
+            return existing
+        raise HTTPException(status_code=409, detail="Transaction reversal could not be recorded")
+    return reversal
+
 
 @router.get("", response_model=list[TransactionRead])
 async def list_transactions(client_id: UUID | None = None, ctx: TenantContext = Depends(require_tenant), db: AsyncSession = Depends(get_db)):

@@ -18,12 +18,17 @@ class Role(str, enum.Enum):
 
 class Store(Base):
     __tablename__ = "stores"
+    __table_args__ = (UniqueConstraint("legacy_admin_store_id", name="uq_stores_legacy_admin_store_id"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="UZS")
     address: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    legacy_admin_store_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    legacy_subscription_active: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    legacy_subscription_expiry_millis: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    legacy_subscription_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 class User(Base):
@@ -117,12 +122,30 @@ class Product(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+class CashRegister(Base):
+    __tablename__ = "cash_registers"
+    __table_args__ = (
+        UniqueConstraint("store_id", "name", name="uq_cash_register_store_name"),
+        UniqueConstraint("store_id", "id", name="uq_cash_register_store_id"),
+        Index("ix_cash_registers_store_active", "store_id", "is_active"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class CashEntry(Base):
     __tablename__ = "cash_entries"
     __table_args__ = (Index("ix_cash_store_created", "store_id", "created_at"), UniqueConstraint("store_id", "local_id", name="uq_cash_entry_store_local_id"))
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
     local_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    register_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("cash_registers.id", ondelete="RESTRICT"), nullable=False, index=True)
     amount: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="UZS")
     payment_type: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -214,4 +237,36 @@ class SyncChange(Base):
     version: Mapped[int] = mapped_column(__import__("sqlalchemy").BigInteger, nullable=False)
     payload: Mapped[dict] = mapped_column(__import__("sqlalchemy").JSON().with_variant(__import__("sqlalchemy").dialects.postgresql.JSONB(), "postgresql"), nullable=False)
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SmsGatewayDevice(Base):
+    __tablename__ = "sms_gateway_devices"
+    __table_args__ = (UniqueConstraint("store_id", name="uq_sms_gateway_store"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    device_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SmsOutbox(Base):
+    __tablename__ = "sms_outbox"
+    __table_args__ = (
+        UniqueConstraint("store_id", "transaction_id", name="uq_sms_outbox_store_transaction"),
+        Index("ix_sms_outbox_store_status_created", "store_id", "status", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    transaction_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    phone: Mapped[str] = mapped_column(String(24), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued")
+    attempts: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

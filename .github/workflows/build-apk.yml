@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ "main", "feature/qarzfy-v25-online", "feature/qarzfy-v25-android-auth" ]
+    branches: [ "main", "feature/qarzfy-v25-online", "feature/qarzfy-v25-android-auth", "feature/qarzfy-owner-phone-sms-gateway" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
