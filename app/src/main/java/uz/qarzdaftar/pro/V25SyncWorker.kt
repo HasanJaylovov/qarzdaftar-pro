@@ -89,7 +89,7 @@ class V25SyncWorker(
                         "conflict" -> {
                             val serverError = result.optString("error").ifBlank { "Server reported a sync conflict" }
                             val serverVersion = result.optInt("version", -1)
-                            if (operation.entityType == "transaction" &&
+                            if (operation.entityType in setOf("client", "product", "employee", "transaction") &&
                                 serverError.contains("Version mismatch", ignoreCase = true) &&
                                 serverVersion >= 0
                             ) {
