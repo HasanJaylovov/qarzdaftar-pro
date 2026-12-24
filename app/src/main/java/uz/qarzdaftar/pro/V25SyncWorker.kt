@@ -67,10 +67,12 @@ class V25SyncWorker(
                 OwnerPhoneSmsScheduler.start(applicationContext)
             }
 
-            val pull = client.pull(session.accessToken, deviceId, database.getSyncCursor())
+            val cursorScope = session.storeId + "_" + session.userId
+            val currentCursor = database.getSyncCursor(cursorScope)
+            val pull = client.pull(session.accessToken, deviceId, currentCursor)
             val changes = pull.optJSONArray("changes") ?: JSONArray()
             database.applyRemoteSyncChanges(changes)
-            database.saveSyncCursor(pull.optString("next_cursor", database.getSyncCursor()))
+            database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
             if (pull.optBoolean("has_more", false)) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
