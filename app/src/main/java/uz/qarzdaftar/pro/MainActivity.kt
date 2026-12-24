@@ -1800,6 +1800,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkDueDatesAndSendAutoSmsForClientsAndSuppliers() {
+        val smsSession = V25SessionStore(this).load()
+        val smsPrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        if (smsSession?.role.equals("cashier", ignoreCase = true) || smsPrefs.getBoolean("is_cashier_device", false)) {
+            android.util.Log.i("QarzFySms", "Skipped cashier-side due-date SMS; owner phone is responsible")
+            return
+        }
         val todayTag = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date())
         val lastSentDay = prefs.getString("last_due_auto_sms_day", "") ?: ""
         if (lastSentDay == todayTag) return // Kuniga 1 marta avtomatik yuboradi
