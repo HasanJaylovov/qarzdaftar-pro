@@ -706,6 +706,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
                         val openingUzs = opening.optDouble("UZS", 0.0).toLong()
                         val openingUsd = opening.optDouble("USD", 0.0)
+                        val isNewClient = mappedLocalId.isNullOrBlank()
                         val values = ContentValues().apply {
                             put("name", payload.optString("name"))
                             put("phone", payload.optString("phone"))
@@ -714,17 +715,20 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             put("due_date", payload.optString("due_date"))
                             put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
                             put("created_at", nowStr())
-                            put("sync_opening_bal_uzs", openingUzs)
-                            put("sync_opening_bal_usd", openingUsd)
-                            put("sync_balance_initialized", 1)
+                            // Some web-originated client updates intentionally carry an empty
+                            // opening_balances object. Empty means "unchanged", not zero.
+                            if (isNewClient || opening.has("UZS")) put("sync_opening_bal_uzs", openingUzs)
+                            if (isNewClient || opening.has("USD")) put("sync_opening_bal_usd", openingUsd)
+                            if (isNewClient || opening.length() > 0) put("sync_balance_initialized", 1)
                         }
-                        val localId = if (mappedLocalId.isNullOrBlank()) {
+                        val localId = if (isNewClient) {
                             values.put("bal_uzs", openingUzs)
                             values.put("bal_usd", openingUsd)
+                            if (!values.containsKey("sync_balance_initialized")) values.put("sync_balance_initialized", 1)
                             db.insertOrThrow("clients", null, values).toString()
                         } else {
                             db.update("clients", values, "id = ?", arrayOf(mappedLocalId))
-                            mappedLocalId
+                            mappedLocalId!!
                         }
                         recalculateSyncedClientBalance(db, localId)
                         db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
