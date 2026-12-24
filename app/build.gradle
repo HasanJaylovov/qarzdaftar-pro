@@ -3,9 +3,15 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def qarzfyApiBaseUrl = project.findProperty("QARZFY_API_BASE_URL") ?: "https://qarzfy-v25-api-staging.onrender.com"
+
 android {
     namespace 'uz.qarzdaftar.pro'
     compileSdk 34
+
+    buildFeatures {
+        buildConfig true
+    }
 
     defaultConfig {
         applicationId "uz.qarzdaftar.pro"
@@ -13,6 +19,7 @@ android {
         targetSdk 34
         versionCode 240
         versionName "24.0-RemotePythonAnywhereAdminSync"
+        buildConfigField "String", "API_BASE_URL", "\"\${qarzfyApiBaseUrl}\""
     }
 
     buildTypes {
