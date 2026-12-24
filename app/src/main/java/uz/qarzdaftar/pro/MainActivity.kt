@@ -315,6 +315,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("state", "pending")
         }
         db.insertOrThrow("sync_outbox", null, values)
+        if (V25SessionStore(ctx).load() != null) V25SyncScheduler.kick(ctx)
     }
 
     private fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
@@ -1179,6 +1180,13 @@ class MainActivity : AppCompatActivity() {
         if (!SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
             OwnerPhoneSmsScheduler.start(this)
         }
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (V25AuthRepository(this@MainActivity).currentSession() != null) {
+                    V25SyncScheduler.start(this@MainActivity)
+                }
+            } catch (_: Exception) {}
+        }
         startPeriodicRemoteAdminSync()
         syncWithRemoteAdminServer(forceUiRefresh = false)
         try {
@@ -1626,7 +1634,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (isAutoSmsEnabled) {
+        // When this device is signed into V25, the debt operation is queued for the
+        // owner's gateway phone. Avoid sending a second copy from the cashier's SIM.
+        val ownerPhoneGatewayWillSend = kind == "Chiqim" && V25SessionStore(this).load() != null
+        if (isAutoSmsEnabled && !ownerPhoneGatewayWillSend) {
             sendAutoSms(phone, smsText)
         }
         if (isAutoVoiceCallEnabled && (kind == "Chiqim" || kind == "Eslatma")) {
