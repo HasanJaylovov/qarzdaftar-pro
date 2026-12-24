@@ -55,7 +55,7 @@ export default function App() {
     ["manage_products","Mahsulotlarni boshqarish"],["pos_sell","POS savdo"],["view_pos_sales","POS savdolarini ko‘rish"],["view_employees","Xodimlarni ko‘rish"],["manage_employees","Xodimlarni boshqarish"]
   ] as const;
   const [productName, setProductName] = useState("");
-  const [productSku, setProductSku] = useState("");
+  const [productSku, setProductSku] = useState("");\n  const [productBarcode, setProductBarcode] = useState("");
   const [productUnit, setProductUnit] = useState("dona");
   const [productQuantity, setProductQuantity] = useState("0");
   const [productPrice, setProductPrice] = useState("0");
@@ -250,8 +250,8 @@ export default function App() {
     event.preventDefault(); if (!session) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await api.createProduct(session.access_token, { name: productName, sku: productSku || undefined, unit: productUnit, quantity: Number(productQuantity), sale_price: Number(productPrice) });
-      setProductName(""); setProductSku(""); setProductQuantity("0"); setProductPrice("0");
+      await api.createProduct(session.access_token, { name: productName, sku: productSku || undefined, barcode: productBarcode || undefined, unit: productUnit, quantity: Number(productQuantity), sale_price: Number(productPrice) });
+      setProductName(""); setProductSku(""); setProductBarcode(""); setProductQuantity("0"); setProductPrice("0");
       await loadDashboard(session); setNotice("Mahsulot omborga qo‘shildi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
@@ -426,9 +426,9 @@ export default function App() {
         <div className="pos-layout">
           <div className="pos-products">
             <input value={posSearch} onChange={e=>setPosSearch(e.target.value)} placeholder="Mahsulot nomi yoki SKU / shtrix-kod..." />
-            <div className="pos-product-grid">{products.filter(p=>p.is_active && (p.name.toLowerCase().includes(posSearch.toLowerCase()) || (p.sku||"").toLowerCase().includes(posSearch.toLowerCase()))).map(product=>
+            <div className="pos-product-grid">{products.filter(p=>p.is_active && (p.name.toLowerCase().includes(posSearch.toLowerCase()) || (p.sku||"").toLowerCase().includes(posSearch.toLowerCase()) || (p.barcode||"").toLowerCase().includes(posSearch.toLowerCase()))).map(product=>
               <button type="button" className="pos-product" key={product.id} disabled={Number(product.quantity)<=0 || busy} onClick={()=>addToPosCart(product)}>
-                <strong>{product.name}</strong><span>{money(product.sale_price)}</span><small>Qoldiq: {product.quantity} {product.unit} · {product.sku||"SKU yo‘q"}</small>
+                <strong>{product.name}</strong><span>{money(product.sale_price)}</span><small>Qoldiq: {product.quantity} {product.unit} · {product.barcode||product.sku||"Kod yo‘q"}</small>
               </button>)}
               {products.length===0 && <p className="empty">POS uchun mahsulotlar topilmadi. Xodim ruxsatlarida “Omborni ko‘rish” huquqini yoqing.</p>}
             </div>
@@ -529,7 +529,7 @@ export default function App() {
           <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
           <form className="stack" onSubmit={addProduct}>
             <label>Mahsulot nomi<input required minLength={2} value={productName} onChange={e=>setProductName(e.target.value)} placeholder="Masalan: Un 1 kg" /></label>
-            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>
+            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>\n            <label>Shtrix-kod<input value={productBarcode} onChange={e=>setProductBarcode(e.target.value)} placeholder="EAN / UPC / skaner kodi" /></label>
             <div className="inline-form"><label>Birlik<input value={productUnit} onChange={e=>setProductUnit(e.target.value)} /></label><label>Boshlang‘ich miqdor<input type="number" min="0" step="0.001" value={productQuantity} onChange={e=>setProductQuantity(e.target.value)} /></label></div>
             <label>Sotuv narxi<input type="number" min="0" step="0.01" value={productPrice} onChange={e=>setProductPrice(e.target.value)} /></label>
             <button className="primary" disabled={busy}>Mahsulot qo‘shish</button>
