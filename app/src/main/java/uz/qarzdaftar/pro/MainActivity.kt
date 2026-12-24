@@ -511,14 +511,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
             val clientSyncId = getOrCreateSyncLocalId(db, "client", clientId.toString())
             if (!hasSyncOperationOrMap(db, "client", clientSyncId)) continue
-            enqueueTransactionSync(db, txId)
+            enqueueTransactionSync(db, txId, smsEnabled = false)
             queued++
         }
         transactions.close()
         return queued
     }
 
-    private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String) {
+    private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String, smsEnabled: Boolean = true) {
         val c = db.rawQuery("SELECT kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
         if (!c.moveToFirst()) { c.close(); return }
         val kind = c.getString(0) ?: "Chiqim"
@@ -541,7 +541,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("person_name", name)
             .put("person_phone", phone)
             .put("is_supplier", supplier)
-            .put("sms_enabled", ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
+            // Historical backfill must never resend SMS notifications for old debts.
+            .put("sms_enabled", smsEnabled && ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
         c.close()
         enqueueSyncOperation(db, "transaction", txId, payload)
     }
