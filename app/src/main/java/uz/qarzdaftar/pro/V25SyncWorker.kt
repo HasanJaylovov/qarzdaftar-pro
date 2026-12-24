@@ -34,7 +34,7 @@ class V25SyncWorker(
             val deviceId = V25SyncClient.getOrCreateDeviceId(applicationContext, session)
             val deviceName = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).take(120)
             val client = V25SyncClient()
-            if (session.role == "owner") {
+            if (session.role.equals("owner", ignoreCase = true)) {
                 client.registerDevice(session.accessToken, deviceId, deviceName)
                 // SMS gateway ownership is explicit: only the phone the owner
                 // linked in Profile may claim and send the store's SMS queue.
@@ -96,7 +96,7 @@ class V25SyncWorker(
 
             // Pull first, then immediately wake the owner SIM gateway. This ensures
             // newly synchronized cashier debts are followed by an SMS queue poll.
-            if (session.role == "owner" && !SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
+            if (session.role.equals("owner", ignoreCase = true) && !SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
                 OwnerPhoneSmsScheduler.start(applicationContext)
             }
             when {
@@ -110,7 +110,7 @@ class V25SyncWorker(
         } catch (error: V25AuthClient.V25ApiException) {
             Log.e("QarzFySync", "API error HTTP ${error.statusCode}: ${error.message}", error)
             if (error.statusCode == 401 || error.statusCode == 403) {
-                if (activeSession?.role != "owner") {
+                if (!activeSession?.role.equals("owner", ignoreCase = true)) {
                     activeDeviceKey?.let { key -> preferences.edit().remove("paired_$key").apply() }
                 }
                 V25SessionStore(applicationContext).clear()
