@@ -147,18 +147,50 @@ async def reverse_transaction(
     if existing is not None:
         return existing
 
+    client = await db.scalar(select(Client).where(
+        Client.id == original.client_id, Client.store_id == ctx.store_id,
+    ).with_for_update())
+    if client is None:
+        raise HTTPException(status_code=409, detail="Transaction customer is unavailable")
+    if not client.legacy_id:
+        client.legacy_id = f"web-{uuid4()}"
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+        payload={"name": client.name, "phone": client.phone, "note": client.note,
+                 "address": client.address, "folder": client.folder or "Barchasi",
+                 "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                 "opening_balances": {}},
+    )
+    reversal_id = uuid4()
+    reversal_time = datetime.now(timezone.utc)
+    reversal_kind = "payment" if original.kind == "debt" else "debt"
     reversal = FinancialTransaction(
-        id=uuid4(),
+        id=reversal_id,
         store_id=ctx.store_id,
         client_id=original.client_id,
         amount=original.amount,
         currency=original.currency,
-        kind="payment" if original.kind == "debt" else "debt",
+        kind=reversal_kind,
         idempotency_key=reversal_key,
+        legacy_tx_id=str(reversal_id),
+        person_name_snapshot=client.name,
+        person_phone_snapshot=client.phone,
+        occurred_at=reversal_time,
+        is_supplier=bool(client.is_supplier),
         created_by=ctx.user_id,
         note=f"Bekor qilish: {original.id}",
     )
     db.add(reversal)
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="transaction", local_id=str(reversal_id),
+        payload={
+            "client_local_id": client.legacy_id, "amount": str(original.amount),
+            "currency": original.currency, "kind": reversal_kind,
+            "date": reversal_time.isoformat(), "note": reversal.note,
+            "person_name": client.name, "person_phone": client.phone,
+            "is_supplier": bool(client.is_supplier), "sms_enabled": False,
+        },
+    )
     db.add(AuditLog(
         store_id=ctx.store_id,
         actor_user_id=ctx.user_id,
