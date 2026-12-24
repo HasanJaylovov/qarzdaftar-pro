@@ -24,8 +24,9 @@ class V25SyncWorker(
             val session = V25AuthRepository(applicationContext).currentSession()
                 ?: return@withContext Result.success()
             val preferences = applicationContext.getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
-            val deviceId = preferences.getString("device_id", null) ?: UUID.randomUUID().toString().also {
-                preferences.edit().putString("device_id", it).apply()
+            val deviceKey = "device_id_${session.storeId}_${session.userId}"
+            val deviceId = preferences.getString(deviceKey, null) ?: UUID.randomUUID().toString().also {
+                preferences.edit().putString(deviceKey, it).apply()
             }
             val deviceName = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).take(120)
             val client = V25SyncClient()
@@ -61,7 +62,7 @@ class V25SyncWorker(
                     }
                 }
             }
-            if (handled.size < pending.size) Result.retry() else Result.success()
+            if (handled.size < pending.size || pending.size >= 50) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
                 Result.retry()
