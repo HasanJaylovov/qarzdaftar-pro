@@ -7845,11 +7845,11 @@ $sheetsXml  </sheets>
                     .setPositiveButton("ULASH", null)
                     .create()
                 pairDialog.setOnShowListener {
-                    pairDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    pairDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener pairClick@{
                         val code = codeInput.text.toString().trim().uppercase()
                         if (code.length < 8) {
                             codeInput.error = "Ulash kodini to‘liq kiriting"
-                            return@setOnClickListener
+                            return@pairClick
                         }
                         pairDialog.setCancelable(false)
                         CoroutineScope(Dispatchers.Main).launch {
