@@ -430,6 +430,7 @@ async def pull_changes(
     device_id: UUID,
     cursor: str = Query(default=""),
     limit: int = Query(default=100, ge=1, le=500),
+    entity_type: list[str] = Query(default=[]),
     ctx: TenantContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -446,6 +447,11 @@ async def pull_changes(
 
     sequence = _decode_cursor(cursor)
     query = select(SyncChange).where(SyncChange.store_id == ctx.store_id, SyncChange.id > sequence)
+    if entity_type:
+        allowed_types = {"client", "product", "transaction", "cash_entry", "employee"}
+        if any(item not in allowed_types for item in entity_type):
+            raise HTTPException(status_code=422, detail="Unsupported sync entity filter")
+        query = query.where(SyncChange.entity_type.in_(set(entity_type)))
     rows = await db.scalars(
         query.order_by(SyncChange.id.asc()).limit(limit + 1)
     )
