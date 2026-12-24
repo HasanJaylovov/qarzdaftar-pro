@@ -348,7 +348,7 @@ export default function App() {
       {canTakePayments(session.role) && <button className={activeModule === "debts" ? "active" : ""} onClick={() => setActiveModule("debts")}>▤ <span>Qarz / to‘lov</span></button>}
       {canUseCash(session.role) && <button className={activeModule === "cash" ? "active" : ""} onClick={() => setActiveModule("cash")}>▣ <span>Kassa</span></button>}
       {session.role === "owner" && <button className={activeModule === "sms" ? "active" : ""} onClick={() => setActiveModule("sms")}>✉ <span>SMS markazi</span></button>}
-      {canManage(session.role) && <><button className={activeModule === "team" ? "active" : ""} onClick={() => setActiveModule("team")}>♧ <span>Xodimlar</span></button><button className={activeModule === "stock" ? "active" : ""} onClick={() => setActiveModule("stock")}>▦ <span>Ombor</span></button></>}
+      {canManage(session.role) && <><button className={activeModule === "reports" ? "active" : ""} onClick={() => setActiveModule("reports")}>▥ <span>Hisobotlar</span></button><button className={activeModule === "team" ? "active" : ""} onClick={() => setActiveModule("team")}>♧ <span>Xodimlar</span></button><button className={activeModule === "stock" ? "active" : ""} onClick={() => setActiveModule("stock")}>▦ <span>Ombor</span></button></>}
     </nav>
     <section className="metric-grid">
       {canManage(session.role) && <><Metric label="Mijozlar" value={String(summary?.clients_count ?? "—")} detail="Jami mijozlar" /><Metric label="Jami qarz" value={money(summary?.total_debt ?? 0)} detail="Ledger bo‘yicha" /><Metric label="To‘langan" value={money(summary?.total_payments ?? 0)} detail="Qabul qilingan to‘lovlar" /><Metric label="Qoldiq qarz" value={money(summary?.outstanding_balance ?? 0)} detail="Qarz minus to‘lov" /></>}
@@ -368,6 +368,16 @@ export default function App() {
           {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {client.currency_totals.map(t=>currencyMoney(t.outstanding_balance,t.currency)).join(" / ") || "0 so‘m"}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
         </div>}
       </div>
+      {canManage(session.role) && <div className="panel" data-module="reports">
+        <p className="eyebrow">MOLIYAVIY TAHLIL</p><h2>Hisobotlar va umumiy natijalar</h2>
+        <div className="report-metrics">
+          <Metric label="Jami mijozlar" value={String(summary?.clients_count ?? "—")} detail="Faol mijozlar" />
+          <Metric label="Jami qarz" value={money(summary?.total_debt ?? 0)} detail="Barcha qarz yozuvlari" />
+          <Metric label="Jami to‘lov" value={money(summary?.total_payments ?? 0)} detail="Qabul qilingan to‘lovlar" />
+          <Metric label="Qoldiq qarz" value={money(summary?.outstanding_balance ?? 0)} detail="Qarz minus to‘lov" />
+        </div>
+        <div className="currency-summary report-currency"><strong>Valyutalar bo‘yicha hisob</strong><div>{(summary?.currency_totals ?? []).map(t=><span key={t.currency}>{t.currency}: qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · to‘lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>)}</div></div>
+      </div>}
       <div className="side-stack">
         {canTakePayments(session.role) && <div className="panel" data-module="debts"><p className="eyebrow">QARZ DAFTARI</p><h2>Qarz / to‘lov yozish</h2>
           <form className="stack" onSubmit={addTransaction}>
