@@ -6106,6 +6106,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun parseXlsxZipBytes(bytes: ByteArray): Boolean {
         return try {
+            var importedRows = 0
             val zis = ZipInputStream(ByteArrayInputStream(bytes))
             var entry = zis.nextEntry
             val sheetMap = mutableMapOf<String, List<List<String>>>()
@@ -6139,8 +6140,15 @@ class MainActivity : AppCompatActivity() {
                 sheetMap[sName] = rows
             }
 
+            fun findSheet(vararg names: String): List<List<String>>? =
+                sheetMap.entries.firstOrNull { entry ->
+                    names.any { it.equals(entry.key.trim(), ignoreCase = true) }
+                }?.value
+
+            // Do not silently treat an unrelated first worksheet (for example,
+            // "Tranzaksiyalar") as the customer sheet when workbook tabs are renamed.
             // 1. Mijozlar
-            val clientRows = sheetMap["Mijozlar"] ?: sheetMap.values.firstOrNull()
+            val clientRows = findSheet("Mijozlar", "Clients", "Customers")
             if (clientRows != null && clientRows.size > 1) {
                 for (r in 1 until clientRows.size) {
                     val row = clientRows[r]
@@ -6151,12 +6159,13 @@ class MainActivity : AppCompatActivity() {
                     val dateStr = row.getOrNull(5)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
                         db.insertOrUpdatePerson(name, phone, balUzs, balUsd, false, dateStr)
+                        importedRows++
                     }
                 }
             }
 
             // 2. Tranzaksiyalar (Mijozlar)
-            val txRows = sheetMap["Tranzaksiyalar"]
+            val txRows = findSheet("Tranzaksiyalar", "Customer Transactions", "Transactions")
             if (txRows != null && txRows.size > 1) {
                 for (r in 1 until txRows.size) {
                     val row = txRows[r]
@@ -6181,12 +6190,13 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (pName.isNotEmpty() && amt != 0L && !pName.equals("Mijoz ismi", ignoreCase = true)) {
                         db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, cleanNote, date, dueDate, st, false, smsEnabled = false)
+                        importedRows++
                     }
                 }
             }
 
             // 3. Ta'minotchilar
-            val supRows = sheetMap["Ta'minotchilar"] ?: sheetMap["Taminotchilar"]
+            val supRows = findSheet("Ta'minotchilar", "Taminotchilar", "Suppliers")
             if (supRows != null && supRows.size > 1) {
                 for (r in 1 until supRows.size) {
                     val row = supRows[r]
@@ -6197,12 +6207,13 @@ class MainActivity : AppCompatActivity() {
                     val dateStr = row.getOrNull(6)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
                         db.insertOrUpdatePerson(name, phone, balUzs, balUsd, true, dateStr)
+                        importedRows++
                     }
                 }
             }
 
             // 4. Ta'minotchi tranzaksiyalari
-            val supTxRows = sheetMap["Ta'minotchi tranzaksiyalari"] ?: sheetMap["Taminotchi tranzaksiyalar"]
+            val supTxRows = findSheet("Ta'minotchi tranzaksiyalari", "Taminotchi tranzaksiyalar", "Supplier Transactions")
             if (supTxRows != null && supTxRows.size > 1) {
                 for (r in 1 until supTxRows.size) {
                     val row = supTxRows[r]
@@ -6216,13 +6227,14 @@ class MainActivity : AppCompatActivity() {
                     val desc = row.getOrNull(7)?.trim() ?: ""
                     val st = row.getOrNull(8)?.trim() ?: "Faol"
                     if (pName.isNotEmpty() && amt != 0L) {
-                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, desc, date, "", st, true, smsEnabled = false)
+                        db.insertTransactionDirect(txId, pName, pPhone, amt = amt, currency = cur, note = desc, date = date, dueDate = "", status = st, isSupplier = true, smsEnabled = false)
+                        importedRows++
                     }
                 }
             }
 
             // 5. Kassa yozuvlari
-            val kassaRows = sheetMap["Kassa yozuvlari"]
+            val kassaRows = findSheet("Kassa yozuvlari", "Cash Entries", "Cash Register")
             if (kassaRows != null && kassaRows.size > 1 && db.getKassaList().isEmpty()) {
                 for (r in (kassaRows.size - 1) downTo 1) {
                     val row = kassaRows[r]
@@ -6236,6 +6248,7 @@ class MainActivity : AppCompatActivity() {
                     val kCreator = row.getOrNull(8)?.trim() ?: "Avto"
                     if (kAmt > 0L) {
                         db.insertKassaDirect(kType, kCat, kAmt, kCur, kPay, kDate, kNote, kCreator)
+                        importedRows++
                     }
                 }
             }
@@ -6247,7 +6260,7 @@ class MainActivity : AppCompatActivity() {
                 db.enqueueClientSync(db.writableDatabase, person.id.toLong())
             }
 
-            true
+            importedRows > 0
         } catch (e: Exception) {
             e.printStackTrace()
             false
