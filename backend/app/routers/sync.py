@@ -561,11 +561,18 @@ async def push_changes(
                 error="Cashier role may only create/update customers and append financial records",
             ))
             continue
-        if operation.entity_type in {"transaction", "cash_entry"} and (operation.action != "upsert" or operation.expected_version != 0):
+        if operation.entity_type == "cash_entry" and (operation.action != "upsert" or operation.expected_version != 0):
             results.append(OperationResult(
                 operation_id=operation.operation_id, status="rejected",
                 entity_type=operation.entity_type, local_id=operation.local_id,
-                error="Financial records are append-only and cannot be updated or deleted",
+                error="Cash entries are append-only and cannot be updated or deleted",
+            ))
+            continue
+        if operation.entity_type == "transaction" and operation.action == "delete":
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error="Financial transactions must be reversed with a compensating entry, not deleted",
             ))
             continue
         if operation.entity_type not in _ALLOWED_ENTITIES:
