@@ -38,6 +38,10 @@ class V25AuthRepository(private val context: Context) {
         val current = sessions.load() ?: return@withContext null
         val now = System.currentTimeMillis() / 1000L
         if (now < current.savedAtEpochSeconds + current.expiresIn - 60L) return@withContext current
+        if (current.refreshToken.isBlank()) {
+            sessions.clear()
+            return@withContext null
+        }
         try {
             client.refresh(current.refreshToken).also(sessions::save)
         } catch (error: V25AuthClient.V25ApiException) {
