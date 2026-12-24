@@ -1,6 +1,7 @@
 package uz.qarzdaftar.pro
 
 import android.content.Context
+import android.util.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -69,15 +70,17 @@ class V25SyncWorker(
                             handled.add(operationId)
                         }
                         "conflict", "rejected" -> {
-                            database.markSyncOperationConflict(
-                                operationId,
-                                result.optString("error").ifBlank { "Server rejected this sync operation" }
-                            )
+                            val serverError = result.optString("error").ifBlank { "Server rejected this sync operation" }
+                            database.markSyncOperationConflict(operationId, serverError)
+                            Log.e("QarzFySync", "Rejected ${operation.entityType}/${operation.localId}: $serverError")
                             handled.add(operationId)
                         }
                     }
                 }
-                if (handled.size < pending.size) return@withContext Result.retry()
+                if (handled.size < pending.size) {
+                    Log.e("QarzFySync", "Server response omitted ${pending.size - handled.size} sync operation result(s)")
+                    return@withContext Result.retry()
+                }
                 if (pending.size >= 50) {
                     V25SyncScheduler.continueAfterCurrent(applicationContext)
                     return@withContext Result.success()
@@ -105,6 +108,7 @@ class V25SyncWorker(
                 else -> Result.success()
             }
         } catch (error: V25AuthClient.V25ApiException) {
+            Log.e("QarzFySync", "API error HTTP ${error.statusCode}: ${error.message}", error)
             if (error.statusCode == 401 || error.statusCode == 403) {
                 if (activeSession?.role != "owner") {
                     activeDeviceKey?.let { key -> preferences.edit().remove("paired_$key").apply() }
@@ -116,7 +120,8 @@ class V25SyncWorker(
             } else {
                 Result.failure()
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.e("QarzFySync", "Sync worker failed before completing push/pull", error)
             Result.retry()
         }
     }
