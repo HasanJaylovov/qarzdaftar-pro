@@ -76,16 +76,18 @@ class V25SyncWorker(
                 }
             }
 
-            if (!SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
-                OwnerPhoneSmsScheduler.start(applicationContext)
-            }
-
             val cursorScope = session.storeId + "_" + session.userId
             val currentCursor = database.getSyncCursor(cursorScope)
             val pull = client.pull(session.accessToken, deviceId, currentCursor)
             val changes = pull.optJSONArray("changes") ?: JSONArray()
             database.applyRemoteSyncChanges(changes)
             database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
+
+            // Pull first, then immediately wake the owner SIM gateway. This ensures
+            // newly synchronized cashier debts are followed by an SMS queue poll.
+            if (session.role == "owner" && !SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
+                OwnerPhoneSmsScheduler.start(applicationContext)
+            }
             when {
                 pull.optBoolean("has_more", false) -> Result.retry()
                 legacyQueued > 0 -> {
