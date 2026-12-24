@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
  * Coroutine-safe facade for V25 authentication.
  * All blocking HTTP and Keystore operations run off the Android main thread.
  */
-class V25AuthRepository(context: Context) {
+class V25AuthRepository(private val context: Context) {
     private val client = V25AuthClient()
     private val sessions = V25SessionStore(context.applicationContext)
 
