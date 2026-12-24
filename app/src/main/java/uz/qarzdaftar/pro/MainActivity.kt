@@ -658,13 +658,39 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
     }
 
-    fun acknowledgeSyncOperation(operationId: String, entityType: String, localId: String, serverVersion: Int) {
+    fun acknowledgeSyncOperation(
+        operationId: String,
+        entityType: String,
+        localId: String,
+        serverVersion: Int,
+        sentPayloadJson: String? = null
+    ) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
+            val current = db.rawQuery(
+                "SELECT payload_json FROM sync_outbox WHERE operation_id = ? LIMIT 1",
+                arrayOf(operationId)
+            )
+            val currentPayload = if (current.moveToFirst()) current.getString(0) else null
+            current.close()
+            val changedWhileInFlight = sentPayloadJson != null &&
+                currentPayload != null && currentPayload != sentPayloadJson
+
             val values = ContentValues().apply {
-                put("state", "synced")
-                putNull("last_error")
-                put("next_attempt_at", 0)
+                if (changedWhileInFlight) {
+                    // A newer local edit was coalesced while the old payload was in flight.
+                    // Preserve it as a fresh operation based on the version just accepted.
+                    put("operation_id", UUID.randomUUID().toString())
+                    put("expected_version", serverVersion)
+                    put("state", "pending")
+                    put("attempt_count", 0)
+                    put("next_attempt_at", 0L)
+                    putNull("last_error")
+                } else {
+                    put("state", "synced")
+                    putNull("last_error")
+                    put("next_attempt_at", 0)
+                }
             }
             db.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
             val mapping = ContentValues().apply {
