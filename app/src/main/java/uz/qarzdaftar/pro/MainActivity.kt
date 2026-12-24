@@ -1283,7 +1283,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 if (balance == 0L) return
                 val amount = if (balance == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(balance)
                 val kind = if (balance < 0L) "Kirim" else "Chiqim"
-                val txId = "QF-SETTLE-\${UUID.randomUUID()}"
+                val txId = "QF-SETTLE-${UUID.randomUUID()}"
                 db.execSQL(
                     "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
                     arrayOf<Any>(txId, kind, personName, phone, amount, currency, closedAt,
@@ -1380,21 +1380,21 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
             // Never erase a financial row: append the exact opposite entry.
             val reverseKind = if (tx.kind == "Chiqim") "Kirim" else "Chiqim"
-            val reverseTxId = "QF-REV-\${UUID.randomUUID()}"
+            val reverseTxId = "QF-REV-${UUID.randomUUID()}"
             db.execSQL(
                 "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Faol', ?)",
                 arrayOf<Any>(reverseTxId, reverseKind, tx.personName, tx.personPhone,
                     Math.abs(tx.amount), tx.currency, delTime, tx.dueDate,
-                    "Bekor qilish: \${tx.txId}", if (tx.isSupplier) 1 else 0)
+                    "Bekor qilish: ${tx.txId}", if (tx.isSupplier) 1 else 0)
             )
             enqueueTransactionSync(db, reverseTxId, smsEnabled = false)
 
             val cashType = if (reverseKind == "Kirim") "Kirim" else "Chiqim"
-            val category = if (tx.isSupplier) "Ta'minotchi operatsiyasi bekor qilindi: \${tx.personName}"
-                else "Qarz operatsiyasi bekor qilindi: \${tx.personName}"
+            val category = if (tx.isSupplier) "Ta'minotchi operatsiyasi bekor qilindi: ${tx.personName}"
+                else "Qarz operatsiyasi bekor qilindi: ${tx.personName}"
             db.execSQL(
                 "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
-                arrayOf<Any>(cashType, category, Math.abs(tx.amount), tx.currency, delTime, "Bekor qilish: \${tx.txId}")
+                arrayOf<Any>(cashType, category, Math.abs(tx.amount), tx.currency, delTime, "Bekor qilish: ${tx.txId}")
             )
             val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
             enqueueCashEntrySync(db, cashId)
