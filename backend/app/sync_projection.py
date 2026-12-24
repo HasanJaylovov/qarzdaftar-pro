@@ -87,6 +87,7 @@ async def project_sync_operation(
                 or existing_transaction.amount != incoming_amount
                 or existing_transaction.kind != payload["kind"]
                 or existing_transaction.currency != payload["currency"]
+                or existing_transaction.is_supplier != bool(payload.get("is_supplier", False))
             ):
                 raise ValueError(
                     "A synced financial entry is immutable; only its status may be changed"
