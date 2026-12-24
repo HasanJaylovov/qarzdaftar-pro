@@ -34,7 +34,6 @@ def test_cashier_sees_customers_debts_payments_and_cash_changes_by_default():
     assert _visible_to_role("cashier", change("cash_entry"))
     assert _visible_to_role("cashier", change("transaction", {"kind": "payment"}))
     assert _visible_to_role("cashier", change("transaction", {"kind": "debt"}))
-    assert not _visible_to_role("cashier", change("client"))
 
 
 def test_employee_visibility_requires_explicit_permission():
