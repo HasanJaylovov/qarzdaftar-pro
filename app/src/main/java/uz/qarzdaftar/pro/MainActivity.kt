@@ -1326,7 +1326,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val txIds = mutableListOf<String>()
             while (activeTx.moveToNext()) activeTx.getString(0)?.takeIf { it.isNotBlank() }?.let(txIds::add)
             activeTx.close()
-            val closedStatus = "Yopildi ($closedAt)"
+            val closedStatus = "To'liq yopildi ($closedAt)"
             txIds.forEach { txId ->
                 db.execSQL("UPDATE transactions SET status = ? WHERE tx_id = ?", arrayOf<Any>(closedStatus, txId))
                 enqueueTransactionSync(db, txId, smsEnabled = false)
