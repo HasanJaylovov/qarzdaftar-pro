@@ -53,6 +53,11 @@ class V25AuthRepository(private val context: Context) {
     }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
+        val current = sessions.load()
+        if (current != null) {
+            context.applicationContext.getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+                .edit().remove("paired_device_id_${current.storeId}_${current.userId}").apply()
+        }
         sessions.clear()
         V25SyncScheduler.stop(context.applicationContext)
     }
