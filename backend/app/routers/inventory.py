@@ -13,6 +13,7 @@ router = APIRouter(prefix="/products", tags=["inventory"])
 class ProductCreate(BaseModel):
     name: str = Field(min_length=2, max_length=160)
     sku: str | None = Field(default=None, max_length=80)
+    barcode: str | None = Field(default=None, max_length=100)
     unit: str = Field(default="dona", min_length=1, max_length=24)
     quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=3)
     sale_price: Decimal = Field(default=Decimal("0"), ge=0, max_digits=18, decimal_places=2)
@@ -22,6 +23,7 @@ class ProductRead(BaseModel):
     id: UUID
     name: str
     sku: str | None
+    barcode: str | None
     unit: str
     quantity: Decimal
     sale_price: Decimal
@@ -38,13 +40,13 @@ class StockAdjustment(BaseModel):
         return self
 
 @router.get("", response_model=list[ProductRead])
-async def list_products(ctx: TenantContext = Depends(require_permission("view_products", default_roles=("manager",))), db: AsyncSession = Depends(get_db)): 
+async def list_products(ctx: TenantContext = Depends(require_permission("view_products", default_roles=("manager", "cashier"))), db: AsyncSession = Depends(get_db)): 
     result = await db.scalars(select(Product).where(Product.store_id == ctx.store_id, Product.is_active.is_(True)).order_by(Product.name).limit(500))
     return result.all()
 
 @router.post("", response_model=ProductRead, status_code=201)
 async def create_product(payload: ProductCreate, ctx: TenantContext = Depends(require_permission("manage_products", default_roles=("manager",))), db: AsyncSession = Depends(get_db)):
-    product = Product(store_id=ctx.store_id, name=payload.name.strip(), sku=payload.sku, unit=payload.unit, quantity=payload.quantity, sale_price=payload.sale_price)
+    product = Product(store_id=ctx.store_id, name=payload.name.strip(), sku=payload.sku, barcode=payload.barcode, unit=payload.unit, quantity=payload.quantity, sale_price=payload.sale_price)
     db.add(product)
     await db.commit()
     await db.refresh(product)

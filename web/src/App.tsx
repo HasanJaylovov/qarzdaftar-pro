@@ -33,6 +33,14 @@ export default function App() {
   const [newRegisterName, setNewRegisterName] = useState("");
   const [cashEntries, setCashEntries] = useState<CashEntry[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [posCart, setPosCart] = useState<{product:Product;quantity:number}[]>([]);
+  const [posSearch, setPosSearch] = useState("");
+  const [posClientId, setPosClientId] = useState("");
+  const [posCashAmount, setPosCashAmount] = useState("");
+  const [posCardAmount, setPosCardAmount] = useState("");
+  const [posDebtAmount, setPosDebtAmount] = useState("");
+  const [lastReceipt, setLastReceipt] = useState<string | null>(null);
+  const [posSales, setPosSales] = useState<import("./api").PosSale[]>([]);
   const [members, setMembers] = useState<Member[]>([]);
   const [memberName, setMemberName] = useState("");
   const [memberPhone, setMemberPhone] = useState("");
@@ -44,10 +52,11 @@ export default function App() {
     ["view_customers","Mijozlarni ko‘rish"],["add_customer","Mijoz qo‘shish"],["create_debt","Qarz yozish"],
     ["view_debts","Qarzlarni ko‘rish"],["accept_payment","To‘lov qabul qilish"],["view_payments","To‘lovlarni ko‘rish"],
     ["cash_operations","Kassa amaliyotlari"],["view_reports","Hisobotlarni ko‘rish"],["view_products","Omborni ko‘rish"],
-    ["manage_products","Mahsulotlarni boshqarish"],["view_employees","Xodimlarni ko‘rish"],["manage_employees","Xodimlarni boshqarish"]
+    ["manage_products","Mahsulotlarni boshqarish"],["pos_sell","POS savdo"],["view_pos_sales","POS savdolarini ko‘rish"],["view_employees","Xodimlarni ko‘rish"],["manage_employees","Xodimlarni boshqarish"]
   ] as const;
   const [productName, setProductName] = useState("");
   const [productSku, setProductSku] = useState("");
+  const [productBarcode, setProductBarcode] = useState("");
   const [productUnit, setProductUnit] = useState("dona");
   const [productQuantity, setProductQuantity] = useState("0");
   const [productPrice, setProductPrice] = useState("0");
@@ -75,7 +84,7 @@ export default function App() {
     const [c, entries, inventory, team, registers] = await Promise.all([
       api.clients(current.access_token),
       canUseCash(current.role) ? api.cashEntries(current.access_token).catch(()=>[]) : Promise.resolve([]),
-      canManage(current.role) ? api.products(current.access_token).catch(()=>[]) : Promise.resolve([]),
+      canTakePayments(current.role) ? api.products(current.access_token).catch(()=>[]) : Promise.resolve([]),
       canManage(current.role) ? api.members(current.access_token).catch(()=>[]) : Promise.resolve([]),
       canUseCash(current.role) ? api.cashRegisters(current.access_token).catch(()=>[]) : Promise.resolve([]),
     ]);
@@ -109,6 +118,10 @@ export default function App() {
   useEffect(() => {
     if (session) loadDashboard(session).catch((e: Error) => setError(e.message));
   }, [session?.access_token]);
+
+  useEffect(() => {
+    if (session && activeModule === "pos") loadPosSales();
+  }, [activeModule, session?.access_token]);
 
   function saveSession(value: Session) {
     sessionStorage.setItem("qarzfy-session", JSON.stringify(value));
@@ -242,8 +255,8 @@ export default function App() {
     event.preventDefault(); if (!session) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await api.createProduct(session.access_token, { name: productName, sku: productSku || undefined, unit: productUnit, quantity: Number(productQuantity), sale_price: Number(productPrice) });
-      setProductName(""); setProductSku(""); setProductQuantity("0"); setProductPrice("0");
+      await api.createProduct(session.access_token, { name: productName, sku: productSku || undefined, barcode: productBarcode || undefined, unit: productUnit, quantity: Number(productQuantity), sale_price: Number(productPrice) });
+      setProductName(""); setProductSku(""); setProductBarcode(""); setProductQuantity("0"); setProductPrice("0");
       await loadDashboard(session); setNotice("Mahsulot omborga qo‘shildi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
@@ -261,6 +274,51 @@ export default function App() {
       setStockDelta(v=>({...v,[product.id]:""})); setStockReason(v=>({...v,[product.id]:""}));
       await loadDashboard(session); setNotice("Ombor qoldig‘i yangilandi.");
     } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  function addToPosCart(product: Product) {
+    if (Number(product.quantity) <= 0) { setError("Mahsulot qoldig‘i mavjud emas."); return; }
+    setPosCart(current => {
+      const found = current.find(row => row.product.id === product.id);
+      if (found) return current.map(row => row.product.id === product.id
+        ? {...row, quantity: Math.min(row.quantity + 1, Number(product.quantity))} : row);
+      return [...current, {product, quantity:1}];
+    });
+  }
+
+  async function completePosSale(event: FormEvent) {
+    event.preventDefault();
+    if (!session || !selectedRegisterId || !posCart.length) return;
+    const total = posCart.reduce((sum,row)=>sum + Number(row.product.sale_price) * row.quantity,0);
+    const payments = [
+      {method:"cash" as const, amount:Number(posCashAmount || 0)},
+      {method:"card" as const, amount:Number(posCardAmount || 0)},
+      {method:"debt" as const, amount:Number(posDebtAmount || 0)},
+    ].filter(p=>p.amount > 0);
+    const paid = payments.reduce((sum,p)=>sum+p.amount,0);
+    if (Math.abs(paid-total) > 0.01) { setError("Naqd + karta + nasiya summasi savdo jami bilan teng bo‘lishi kerak."); return; }
+    if (payments.some(p=>p.method==="debt") && !posClientId) { setError("Nasiya uchun mijozni tanlang."); return; }
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const sale = await api.createPosSale(session.access_token, {
+        items:posCart.map(row=>({product_id:row.product.id,quantity:row.quantity})),
+        payments, client_id:posClientId || undefined, register_id:selectedRegisterId,
+      });
+      setLastReceipt(sale.receipt_no);
+      setPosCart([]); setPosSearch(""); setPosClientId("");
+      setPosCashAmount(""); setPosCardAmount(""); setPosDebtAmount("");
+      await loadDashboard(session);
+      setNotice(`Savdo ${sale.receipt_no} raqami bilan saqlandi. Nasiya bo‘lsa SMS asosiy telefon navbatiga qo‘shildi.`);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function loadPosSales() {
+    if (!session) return;
+    setBusy(true); setError("");
+    try { setPosSales(await api.posSales(session.access_token)); }
+    catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
 
@@ -345,7 +403,7 @@ export default function App() {
     <nav className="module-nav" aria-label="Asosiy bo‘limlar">
       <button className={activeModule === "home" ? "active" : ""} onClick={() => setActiveModule("home")}>⌂ <span>Bosh sahifa</span></button>
       <button className={activeModule === "clients" ? "active" : ""} onClick={() => setActiveModule("clients")}>♙ <span>Mijozlar</span></button>
-      {canTakePayments(session.role) && <button className={activeModule === "debts" ? "active" : ""} onClick={() => setActiveModule("debts")}>▤ <span>Qarz / to‘lov</span></button>}
+      {canTakePayments(session.role) && <button className={activeModule === "pos" ? "active" : ""} onClick={() => setActiveModule("pos")}>▣ <span>POS Savdo</span></button>}\n      {canTakePayments(session.role) && <button className={activeModule === "debts" ? "active" : ""} onClick={() => setActiveModule("debts")}>▤ <span>Qarz / to‘lov</span></button>}
       {canUseCash(session.role) && <button className={activeModule === "cash" ? "active" : ""} onClick={() => setActiveModule("cash")}>▣ <span>Kassa</span></button>}
       {session.role === "owner" && <button className={activeModule === "sms" ? "active" : ""} onClick={() => setActiveModule("sms")}>✉ <span>SMS markazi</span></button>}
       {canManage(session.role) && <><button className={activeModule === "reports" ? "active" : ""} onClick={() => setActiveModule("reports")}>▥ <span>Hisobotlar</span></button><button className={activeModule === "team" ? "active" : ""} onClick={() => setActiveModule("team")}>♧ <span>Xodimlar</span></button><button className={activeModule === "stock" ? "active" : ""} onClick={() => setActiveModule("stock")}>▦ <span>Ombor</span></button></>}
@@ -368,6 +426,38 @@ export default function App() {
           {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {client.currency_totals.map(t=>currencyMoney(t.outstanding_balance,t.currency)).join(" / ") || "0 so‘m"}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
         </div>}
       </div>
+      {canTakePayments(session.role) && <div className="panel pos-workspace" data-module="pos">
+        <div className="panel-heading"><div><p className="eyebrow">POINT OF SALE</p><h2>Tezkor savdo</h2></div><span className="count">{posCart.length} tur</span></div>
+        <div className="pos-layout">
+          <div className="pos-products">
+            <input value={posSearch} onChange={e=>setPosSearch(e.target.value)} placeholder="Mahsulot nomi yoki SKU / shtrix-kod..." onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const q=posSearch.trim().toLowerCase();const found=products.find(p=>p.is_active && (p.barcode||"").toLowerCase()===q);if(found)addToPosCart(found);}}} />
+            <div className="pos-product-grid">{products.filter(p=>p.is_active && (p.name.toLowerCase().includes(posSearch.toLowerCase()) || (p.sku||"").toLowerCase().includes(posSearch.toLowerCase()) || (p.barcode||"").toLowerCase().includes(posSearch.toLowerCase()))).map(product=>
+              <button type="button" className="pos-product" key={product.id} disabled={Number(product.quantity)<=0 || busy} onClick={()=>addToPosCart(product)}>
+                <strong>{product.name}</strong><span>{money(product.sale_price)}</span><small>Qoldiq: {product.quantity} {product.unit} · {product.barcode||product.sku||"Kod yo‘q"}</small>
+              </button>)}
+              {products.length===0 && <p className="empty">POS uchun mahsulotlar topilmadi. Xodim ruxsatlarida “Omborni ko‘rish” huquqini yoqing.</p>}
+            </div>
+          </div>
+          <div className="pos-checkout">
+            <h3>Savatcha</h3>
+            {posCart.length===0 ? <p className="empty">Savdo boshlash uchun mahsulot tanlang.</p> : posCart.map(row=><div className="pos-cart-row" key={row.product.id}>
+              <div><strong>{row.product.name}</strong><small>{money(row.product.sale_price)} × {row.quantity} {row.product.unit}</small></div>
+              <div className="pos-qty"><button type="button" onClick={()=>setPosCart(v=>v.map(x=>x.product.id===row.product.id?{...x,quantity:Math.max(1,x.quantity-1)}:x))}>−</button><b>{row.quantity}</b><button type="button" onClick={()=>setPosCart(v=>v.map(x=>x.product.id===row.product.id?{...x,quantity:Math.min(Number(x.product.quantity),x.quantity+1)}:x))} disabled={row.quantity>=Number(row.product.quantity)}>+</button><button type="button" className="danger-text" onClick={()=>setPosCart(v=>v.filter(x=>x.product.id!==row.product.id))}>×</button></div>
+            </div>)}
+            <div className="pos-total"><span>Jami</span><strong>{money(posCart.reduce((sum,row)=>sum+Number(row.product.sale_price)*row.quantity,0))}</strong></div>
+            <form className="stack" onSubmit={completePosSale}>
+              <label>Kassa<select required value={selectedRegisterId} onChange={e=>setSelectedRegisterId(e.target.value)}><option value="">Kassani tanlang</option>{cashRegisters.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+              <label>Mijoz (nasiya uchun majburiy)<select value={posClientId} onChange={e=>setPosClientId(e.target.value)}><option value="">Naqd / karta savdosi</option>{clients.map(cl=><option key={cl.id} value={cl.id}>{cl.name} · {cl.phone||"telefon yo‘q"}</option>)}</select></label>
+              <div className="pos-payment-grid"><label>Naqd<input type="number" min="0" step="0.01" value={posCashAmount} onChange={e=>setPosCashAmount(e.target.value)} placeholder="0" /></label><label>Karta<input type="number" min="0" step="0.01" value={posCardAmount} onChange={e=>setPosCardAmount(e.target.value)} placeholder="0" /></label><label>Nasiya<input type="number" min="0" step="0.01" value={posDebtAmount} onChange={e=>setPosDebtAmount(e.target.value)} placeholder="0" /></label></div>
+              <button className="primary" disabled={busy || !posCart.length || !selectedRegisterId}>Savdoni yakunlash</button>
+            </form>
+            {lastReceipt && <div className="pos-receipt"><strong>Oxirgi chek: {lastReceipt}</strong><button className="mini-button" type="button" onClick={()=>window.print()}>Chekni chop etish</button></div>}
+          </div>
+        </div>
+        <div className="pos-sales-history"><div className="panel-heading"><h3>Oxirgi savdolar</h3><button type="button" className="mini-button" onClick={loadPosSales} disabled={busy}>Yangilash</button></div>
+          {posSales.slice(0,10).map(sale=><div className="history-row" key={sale.id}><span><b>{sale.receipt_no}</b><small>{new Date(sale.created_at).toLocaleString("uz-UZ")}</small></span><strong>{money(sale.total)}</strong></div>)}
+        </div>
+      </div>}
       {canManage(session.role) && <div className="panel" data-module="reports">
         <p className="eyebrow">MOLIYAVIY TAHLIL</p><h2>Hisobotlar va umumiy natijalar</h2>
         <div className="report-metrics">
@@ -444,7 +534,7 @@ export default function App() {
           <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
           <form className="stack" onSubmit={addProduct}>
             <label>Mahsulot nomi<input required minLength={2} value={productName} onChange={e=>setProductName(e.target.value)} placeholder="Masalan: Un 1 kg" /></label>
-            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>
+            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>\n            <label>Shtrix-kod<input value={productBarcode} onChange={e=>setProductBarcode(e.target.value)} placeholder="EAN / UPC / skaner kodi" /></label>
             <div className="inline-form"><label>Birlik<input value={productUnit} onChange={e=>setProductUnit(e.target.value)} /></label><label>Boshlang‘ich miqdor<input type="number" min="0" step="0.001" value={productQuantity} onChange={e=>setProductQuantity(e.target.value)} /></label></div>
             <label>Sotuv narxi<input type="number" min="0" step="0.01" value={productPrice} onChange={e=>setProductPrice(e.target.value)} /></label>
             <button className="primary" disabled={busy}>Mahsulot qo‘shish</button>

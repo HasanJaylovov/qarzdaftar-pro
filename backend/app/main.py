@@ -11,6 +11,7 @@ from app.routers.clients import router as clients_router
 from app.routers.inventory import router as inventory_router
 from app.routers.members import router as members_router
 from app.routers.reports import router as reports_router
+from app.routers.pos import router as pos_router
 from app.routers.sync import router as sync_router
 from app.routers.sms_gateway import router as sms_gateway_router
 from app.routers.transactions import router as transactions_router
@@ -31,6 +32,7 @@ app.include_router(inventory_router, prefix=settings.api_v1_prefix)
 app.include_router(cash_router, prefix=settings.api_v1_prefix)
 app.include_router(cash_registers_router, prefix=settings.api_v1_prefix)
 app.include_router(reports_router, prefix=settings.api_v1_prefix)
+app.include_router(pos_router, prefix=settings.api_v1_prefix)
 app.include_router(sync_router, prefix=settings.api_v1_prefix)
 app.include_router(sms_gateway_router, prefix=settings.api_v1_prefix)
 
