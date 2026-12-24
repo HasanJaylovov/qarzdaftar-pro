@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -169,6 +169,16 @@ async def create_pairing_code(
     db: AsyncSession = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
+    # Serialize code issuance and cap owner requests to five per hour.
+    await db.scalar(select(Store).where(Store.id == ctx.store_id).with_for_update())
+    recent_count = await db.scalar(
+        select(func.count()).select_from(DevicePairingChallenge).where(
+            DevicePairingChallenge.store_id == ctx.store_id,
+            DevicePairingChallenge.created_at >= now - timedelta(hours=1),
+        )
+    )
+    if (recent_count or 0) >= 5:
+        raise HTTPException(status_code=429, detail="Pairing-code limit reached. Try again later.")
     # Invalidate older unused challenges so only the latest owner-issued code works.
     await db.execute(
         select(DevicePairingChallenge)
