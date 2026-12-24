@@ -719,9 +719,21 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
                         val openingUzs = opening.optDouble("UZS", 0.0).toLong()
                         val openingUsd = opening.optDouble("USD", 0.0)
-                        val isNewClient = mappedLocalId.isNullOrBlank()
+                        // Match an existing legacy customer when its sync UUID mapping
+                        // has not yet been created on this phone. This lets incoming
+                        // cashier transactions attach to the owner's existing customer.
+                        val localMatchId = mappedLocalId ?: run {
+                            val match = db.rawQuery(
+                                "SELECT id FROM clients WHERE name = ? AND phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                                arrayOf(payload.optString("name"), payload.optString("phone"), if (payload.optBoolean("is_supplier")) "1" else "0")
+                            )
+                            val found = if (match.moveToFirst()) match.getString(0) else null
+                            match.close()
+                            found
+                        }
+                        val isNewClient = localMatchId.isNullOrBlank()
                         val baselineInitialized = if (isNewClient) false else {
-                            val baseline = db.rawQuery("SELECT sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(mappedLocalId))
+                            val baseline = db.rawQuery("SELECT sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(localMatchId))
                             val initialized = baseline.moveToFirst() && baseline.getInt(0) == 1
                             baseline.close()
                             initialized
@@ -746,8 +758,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             if (!values.containsKey("sync_balance_initialized")) values.put("sync_balance_initialized", 1)
                             db.insertOrThrow("clients", null, values).toString()
                         } else {
-                            db.update("clients", values, "id = ?", arrayOf(mappedLocalId))
-                            mappedLocalId!!
+                            db.update("clients", values, "id = ?", arrayOf(localMatchId))
+                            localMatchId!!
                         }
                         recalculateSyncedClientBalance(db, localId)
                         db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
@@ -2082,10 +2094,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // When this device is signed into V25, the debt operation is queued for the
-        // owner's gateway phone. Avoid sending a second copy from the cashier's SIM.
-        val ownerPhoneGatewayWillSend = kind == "Chiqim" && V25SessionStore(this).load() != null
-        if (isAutoSmsEnabled && !ownerPhoneGatewayWillSend) {
+        // A cashier device must never send SMS from its own SIM. Keep this guard
+        // durable even if a transient API/auth error clears the V25 session.
+        val smsSession = V25SessionStore(this).load()
+        val smsDevicePrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        val isCashierDevice = smsSession?.role.equals("cashier", ignoreCase = true) ||
+            (smsSession == null && smsDevicePrefs.getBoolean("is_cashier_device", false))
+        if (isAutoSmsEnabled && !isCashierDevice) {
             sendAutoSms(phone, smsText)
         }
         if (isAutoVoiceCallEnabled && (kind == "Chiqim" || kind == "Eslatma")) {
@@ -5267,6 +5282,9 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Asosiy SMS telefonini faqat do‘kon egasi ulay oladi.", Toast.LENGTH_LONG).show()
             return
         }
+        // Opening the owner gateway control confirms this installation is the owner phone.
+        getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+            .edit().putBoolean("is_cashier_device", false).apply()
         val tokenStore = SmsGatewayTokenStore(this)
         val connected = !tokenStore.loadToken().isNullOrBlank()
         val smsPermissionGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -8209,6 +8227,7 @@ $sheetsXml  </sheets>
                                 syncPrefs.edit()
                                     .putString(deviceKey, deviceId)
                                     .putBoolean(pairedKey, true)
+                                    .putBoolean("is_cashier_device", true)
                                     .apply()
                                 storeId = session.storeId
                                 userPhone = ""
