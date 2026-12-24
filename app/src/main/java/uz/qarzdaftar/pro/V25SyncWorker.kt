@@ -68,7 +68,8 @@ class V25SyncWorker(
             if (handled.size < pending.size || pending.size >= 50) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
-                Result.retry()
+                V25SessionStore(applicationContext).clear()
+                Result.success()
             } else if (error.statusCode >= 500 || error.statusCode == 429) {
                 Result.retry()
             } else {
