@@ -241,8 +241,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             CREATE TABLE IF NOT EXISTS sync_local_identity (
                 entity_type TEXT NOT NULL,
                 local_row_id TEXT NOT NULL,
-                sync_local_id TEXT NOT NULL UNIQUE,
-                PRIMARY KEY (entity_type, local_row_id)
+                sync_local_id TEXT NOT NULL,
+                PRIMARY KEY (entity_type, local_row_id),
+                UNIQUE (entity_type, sync_local_id)
             )
         """.trimIndent())
 
