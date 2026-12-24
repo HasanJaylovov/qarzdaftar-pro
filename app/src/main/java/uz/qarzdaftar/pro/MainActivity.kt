@@ -396,8 +396,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             if (!selectedRegister.isNullOrBlank()) payload.put("register_id", selectedRegister)
         }
 
-        // Mutable records are coalesced while still pending; financial entries remain append-only.
-        if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
+        // Coalesce edits to a transaction only while its first insert is still pending.
+        // Once accepted by the server, a later upsert is a status-only versioned update.
+        if (action == "upsert" && entityType in setOf("client", "product", "employee", "transaction")) {
             val pending = db.rawQuery(
                 "SELECT operation_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? AND operation_type = 'upsert' AND state = 'pending' ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC LIMIT 1",
                 arrayOf(entityType, syncLocalId)
@@ -563,6 +564,25 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("sms_enabled", smsEnabled && ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
         c.close()
         enqueueSyncOperation(db, "transaction", txId, payload)
+    }
+
+    private fun enqueueCashEntrySync(db: SQLiteDatabase, cashId: Long) {
+        val c = db.rawQuery(
+            "SELECT type, category, amount, currency, pay_type, date, note, creator FROM kassa WHERE id = ? LIMIT 1",
+            arrayOf(cashId.toString())
+        )
+        if (!c.moveToFirst()) { c.close(); return }
+        val payload = JSONObject()
+            .put("direction", if (c.getString(0) == "Chiqim") "out" else "in")
+            .put("category", c.getString(1) ?: "Umumiy")
+            .put("amount", c.getLong(2))
+            .put("currency", c.getString(3) ?: "UZS")
+            .put("payment_type", c.getString(4) ?: "Naqd")
+            .put("date", c.getString(5) ?: nowStr())
+            .put("note", c.getString(6) ?: "")
+            .put("creator_label", c.getString(7) ?: "Avto")
+        c.close()
+        enqueueSyncOperation(db, "cash_entry", cashId.toString(), payload)
     }
 
     fun getPendingSyncOperations(limit: Int = 50): List<SyncOutboxOperation> {
@@ -877,6 +897,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                 }, SQLiteDatabase.CONFLICT_REPLACE)
                             }
                             client.close()
+                        } else if (!mappedLocalId.isNullOrBlank()) {
+                            // Existing local financial rows are immutable except for status.
+                            // Apply the server's status transition to the mapped local row.
+                            val remoteStatus = payload.optString("status")
+                            if (remoteStatus.isNotBlank()) {
+                                db.update("transactions", ContentValues().apply { put("status", remoteStatus) },
+                                    "id = ?", arrayOf(mappedLocalId))
+                            }
                         }
                     }
                     "cash_entry" -> {
@@ -992,7 +1020,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (triggerAutoBackup) onDataChangedCallback?.invoke()
 }
 
-    fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean, enqueueForSync: Boolean = true) {
+    fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean, enqueueForSync: Boolean = true, smsEnabled: Boolean = true) {
         val supFlag = if (isSupplier) 1 else 0
         val db = writableDatabase
         inDatabaseTransaction(db) {
@@ -1000,7 +1028,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(txId, kind, personName, personPhone, Math.abs(amount), currency, date.ifEmpty { nowStr() }, dueDate, note, status.ifEmpty { "Faol" }, supFlag)
         )
-        if (enqueueForSync) enqueueTransactionSync(db, txId)
+        if (enqueueForSync) enqueueTransactionSync(db, txId, smsEnabled = smsEnabled)
     
         }
 }
@@ -1196,31 +1224,91 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 }
 
     fun deletePersonFromRegistryCompletely(personName: String, isSupplier: Boolean) {
+        // Financial history is an audit ledger. Never physically delete it from one phone.
+        // Archive the customer profile and propagate that state to every paired device.
         val db = writableDatabase
         val supFlag = if (isSupplier) 1 else 0
-        db.execSQL(
-            "DELETE FROM transactions WHERE person_name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
-        db.execSQL(
-            "DELETE FROM clients WHERE name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
+        inDatabaseTransaction(db) {
+            db.execSQL(
+                "UPDATE clients SET folder = 'Arxiv' WHERE name = ? AND is_supplier = ?",
+                arrayOf<Any>(personName, supFlag)
+            )
+            val client = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, supFlag.toString())
+            )
+            if (client.moveToFirst()) enqueueClientSync(db, client.getLong(0))
+            client.close()
+        }
         onDataChangedCallback?.invoke()
     }
 
     fun wipePersonHistoryCompletely(personName: String, isSupplier: Boolean) {
         val db = writableDatabase
         val supFlag = if (isSupplier) 1 else 0
-        // Mijozning o'zini o'chirmasdan balansini 0 qilamiz va barcha kirim/chiqim/o'chirilgan tarixini tozalaymiz
-        db.execSQL(
-            "UPDATE clients SET bal_uzs = 0, bal_usd = 0, due_date = '' WHERE name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
-        db.execSQL(
-            "DELETE FROM transactions WHERE person_name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
+        val closedAt = nowStr()
+        inDatabaseTransaction(db) {
+            val clientCursor = db.rawQuery(
+                "SELECT id, phone, bal_uzs, bal_usd, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, supFlag.toString())
+            )
+            if (!clientCursor.moveToFirst()) {
+                clientCursor.close()
+                return@inDatabaseTransaction
+            }
+            val clientId = clientCursor.getLong(0)
+            val phone = clientCursor.getString(1) ?: ""
+            val balanceUzs = clientCursor.getLong(2)
+            val balanceUsd = clientCursor.getDouble(3).toLong()
+            val isSyncedBalance = clientCursor.getInt(4) == 1
+            clientCursor.close()
+
+            // Close the old rows on the server as well. They remain in the audit history.
+            val activeTx = db.rawQuery(
+                "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND status = 'Faol'",
+                arrayOf(personName, supFlag.toString())
+            )
+            val txIds = mutableListOf<String>()
+            while (activeTx.moveToNext()) activeTx.getString(0)?.takeIf { it.isNotBlank() }?.let(txIds::add)
+            activeTx.close()
+            val closedStatus = "To'liq yopildi ($closedAt)"
+            txIds.forEach { txId ->
+                db.execSQL("UPDATE transactions SET status = ? WHERE tx_id = ?", arrayOf<Any>(closedStatus, txId))
+                enqueueTransactionSync(db, txId, smsEnabled = false)
+            }
+
+            // A compensating ledger entry brings each currency balance to zero.
+            // Negative balance means the customer owes the shop (Kirim/payment closes it).
+            fun addSettlement(balance: Long, currency: String) {
+                if (balance == 0L) return
+                val amount = if (balance == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(balance)
+                val kind = if (balance < 0L) "Kirim" else "Chiqim"
+                val txId = "QF-SETTLE-\${UUID.randomUUID()}"
+                db.execSQL(
+                    "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
+                    arrayOf<Any>(txId, kind, personName, phone, amount, currency, closedAt,
+                        "Barcha qarzlarni yopish ($currency)", "To'liq yopildi", supFlag)
+                )
+                enqueueTransactionSync(db, txId, smsEnabled = false)
+
+                // A payment is a real cash inflow; mirror it to the shared cash ledger.
+                if (kind == "Kirim") {
+                    val category = if (isSupplier) "Ta'minotchi to'liq yopildi: $personName" else "Qarz to'liq yopildi: $personName"
+                    db.execSQL(
+                        "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
+                        arrayOf<Any>(category, amount, currency, closedAt, "Barcha qarzlarni yopish")
+                    )
+                    val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+                    enqueueCashEntrySync(db, cashId)
+                }
+            }
+            addSettlement(balanceUzs, "UZS")
+            addSettlement(balanceUsd, "USD")
+
+            db.execSQL("UPDATE clients SET due_date = '', bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
+            if (isSyncedBalance) recalculateSyncedClientBalance(db, clientId.toString())
+            enqueueClientSync(db, clientId)
+        }
         onDataChangedCallback?.invoke()
     }
 
@@ -1285,34 +1373,52 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (tx.status.startsWith("O'chirildi")) return
         val db = writableDatabase
         val delTime = nowStr()
-        val newStatus = "O'chirildi / Yopildi ($delTime)"
-        db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
-        if (tx.kind == "Chiqim") {
-            val payPrefix = if (tx.isSupplier) "ST-PAY-" else "D-PAY-"
-            val payTxId = payPrefix + (100000 + Random().nextInt(900000))
-            insertTxDirect(payTxId, "Kirim", tx.personName, tx.personPhone, tx.amount, tx.currency, delTime, tx.dueDate, "Yopilgan qarz kirimi (${tx.txId})", "Faol", tx.isSupplier)
-            val catName = if (tx.isSupplier) "Ta'minotchi yopilgan kirim: ${tx.personName}" else "Xaridor yopilgan qarz: ${tx.personName}"
-            db.execSQL(
-                "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
-                arrayOf<Any>(catName, Math.abs(tx.amount), tx.currency, delTime, "Qarz yopildi")
-            )
-        }
+        inDatabaseTransaction(db) {
+            val newStatus = "O'chirildi / Bekor qilindi ($delTime)"
+            db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
+            if (tx.txId.isNotBlank()) enqueueTransactionSync(db, tx.txId, smsEnabled = false)
 
-        val supFlag = if (tx.isSupplier) 1 else 0
-        val c = db.rawQuery("SELECT id, bal_usd, bal_uzs FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(tx.personName, supFlag.toString()))
-        if (c.moveToFirst()) {
-            val clientId = c.getInt(0)
-            val curUsd = c.getDouble(1)
-            val curUzs = c.getLong(2)
-            // Agar oldin Chiqim (qarz) bo'lgan bo'lsa, o'chirilganda balansga +amount qaytadi
-            val revertDelta = if (tx.kind == "Chiqim") tx.amount else -tx.amount
-            if (tx.currency == "USD") {
-                db.execSQL("UPDATE clients SET bal_usd = ? WHERE id = ?", arrayOf<Any>(curUsd + revertDelta, clientId))
-            } else {
-                db.execSQL("UPDATE clients SET bal_uzs = ? WHERE id = ?", arrayOf<Any>(curUzs + revertDelta, clientId))
+            // Never erase a financial row: append the exact opposite entry.
+            val reverseKind = if (tx.kind == "Chiqim") "Kirim" else "Chiqim"
+            val reverseTxId = "QF-REV-\${UUID.randomUUID()}"
+            db.execSQL(
+                "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Faol', ?)",
+                arrayOf<Any>(reverseTxId, reverseKind, tx.personName, tx.personPhone,
+                    Math.abs(tx.amount), tx.currency, delTime, tx.dueDate,
+                    "Bekor qilish: \${tx.txId}", if (tx.isSupplier) 1 else 0)
+            )
+            enqueueTransactionSync(db, reverseTxId, smsEnabled = false)
+
+            val cashType = if (reverseKind == "Kirim") "Kirim" else "Chiqim"
+            val category = if (tx.isSupplier) "Ta'minotchi operatsiyasi bekor qilindi: \${tx.personName}"
+                else "Qarz operatsiyasi bekor qilindi: \${tx.personName}"
+            db.execSQL(
+                "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
+                arrayOf<Any>(cashType, category, Math.abs(tx.amount), tx.currency, delTime, "Bekor qilish: \${tx.txId}")
+            )
+            val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+            enqueueCashEntrySync(db, cashId)
+
+            val client = db.rawQuery(
+                "SELECT id, bal_usd, bal_uzs, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(tx.personName, if (tx.isSupplier) "1" else "0")
+            )
+            if (client.moveToFirst()) {
+                val clientId = client.getLong(0)
+                val initialized = client.getInt(3) == 1
+                if (initialized) {
+                    recalculateSyncedClientBalance(db, clientId.toString())
+                } else {
+                    val delta = if (reverseKind == "Kirim") Math.abs(tx.amount) else -Math.abs(tx.amount)
+                    if (tx.currency == "USD") {
+                        db.execSQL("UPDATE clients SET bal_usd = bal_usd + ? WHERE id = ?", arrayOf<Any>(delta, clientId))
+                    } else {
+                        db.execSQL("UPDATE clients SET bal_uzs = bal_uzs + ? WHERE id = ?", arrayOf<Any>(delta, clientId))
+                    }
+                }
             }
+            client.close()
         }
-        c.close()
         onDataChangedCallback?.invoke()
     }
 
