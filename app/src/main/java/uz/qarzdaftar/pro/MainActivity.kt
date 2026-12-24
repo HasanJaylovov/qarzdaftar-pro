@@ -779,7 +779,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                         put("status", payload.optString("status", "Faol"))
                                         put("is_supplier", if (payload.has("is_supplier")) if (payload.optBoolean("is_supplier")) 1 else 0 else client.getInt(2))
                                     }
-                                    db.insertOrThrow("transactions", null, values)
+                                    val localId = db.insertOrThrow("transactions", null, values).toString()
                                     // Rebuild from opening balance + complete ledger, never a stale delta.
                                     recalculateSyncedClientBalance(db, localClientId)
                                     db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
