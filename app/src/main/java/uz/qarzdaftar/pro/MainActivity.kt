@@ -415,8 +415,29 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     private fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
-        val c = db.rawQuery("SELECT name, phone, address, folder, due_date, is_supplier FROM clients WHERE id = ?", arrayOf(clientId.toString()))
+        val c = db.rawQuery(
+            """
+            SELECT c.name, c.phone, c.address, c.folder, c.due_date, c.is_supplier,
+                c.bal_uzs, c.bal_usd,
+                COALESCE(SUM(CASE WHEN t.currency = 'UZS'
+                    THEN CASE WHEN t.kind = 'Chiqim' THEN -ABS(t.amount) ELSE ABS(t.amount) END
+                    ELSE 0 END), 0) AS tx_net_uzs,
+                COALESCE(SUM(CASE WHEN t.currency = 'USD'
+                    THEN CASE WHEN t.kind = 'Chiqim' THEN -ABS(t.amount) ELSE ABS(t.amount) END
+                    ELSE 0 END), 0) AS tx_net_usd
+            FROM clients c
+            LEFT JOIN transactions t ON t.person_name = c.name AND t.is_supplier = c.is_supplier
+            WHERE c.id = ?
+            GROUP BY c.id
+            """.trimIndent(),
+            arrayOf(clientId.toString())
+        )
         if (!c.moveToFirst()) { c.close(); return }
+        val openingBalances = JSONObject()
+        val openingUzs = c.getLong(6) - c.getLong(8)
+        val openingUsd = c.getDouble(7) - c.getDouble(9)
+        if (openingUzs != 0L) openingBalances.put("UZS", openingUzs)
+        if (kotlin.math.abs(openingUsd) > 0.000001) openingBalances.put("USD", openingUsd)
         val payload = JSONObject()
             .put("name", c.getString(0) ?: "")
             .put("phone", c.getString(1) ?: "")
@@ -424,9 +445,77 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("folder", c.getString(3) ?: "Barchasi")
             .put("due_date", c.getString(4) ?: "")
             .put("is_supplier", c.getInt(5) == 1)
-            .put("opening_balances", JSONObject())
+            .put("opening_balances", openingBalances)
         c.close()
         enqueueSyncOperation(db, "client", clientId.toString(), payload)
+    }
+
+    private fun hasSyncOperationOrMap(db: SQLiteDatabase, entityType: String, syncLocalId: String): Boolean {
+        val c = db.rawQuery(
+            """
+            SELECT 1 FROM sync_entity_map
+            WHERE entity_type = ? AND entity_local_id = ?
+            UNION ALL
+            SELECT 1 FROM sync_outbox
+            WHERE entity_type = ? AND entity_local_id = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(entityType, syncLocalId, entityType, syncLocalId)
+        )
+        val exists = c.moveToFirst()
+        c.close()
+        return exists
+    }
+
+    /**
+     * Incrementally imports pre-sync debt history from the owner's local database.
+     * Client profiles are sent first; their transactions are queued only after the
+     * server has acknowledged each client. Stable local identities make reruns safe.
+     */
+    fun enqueueLegacyDebtSyncBatch(limit: Int = 50): Int {
+        val db = writableDatabase
+        val safeLimit = limit.coerceIn(1, 50)
+        val clientIds = mutableListOf<Long>()
+        val clients = db.rawQuery("SELECT id FROM clients ORDER BY id ASC", null)
+        while (clients.moveToNext() && clientIds.size < safeLimit) {
+            val clientId = clients.getLong(0)
+            val syncId = getOrCreateSyncLocalId(db, "client", clientId.toString())
+            if (!hasSyncOperationOrMap(db, "client", syncId)) clientIds.add(clientId)
+        }
+        clients.close()
+        if (clientIds.isNotEmpty()) {
+            clientIds.forEach { enqueueClientSync(db, it) }
+            return clientIds.size
+        }
+
+        var queued = 0
+        val transactions = db.rawQuery(
+            "SELECT tx_id, person_name, is_supplier FROM transactions WHERE tx_id IS NOT NULL AND TRIM(tx_id) != '' ORDER BY id ASC",
+            null
+        )
+        while (transactions.moveToNext() && queued < safeLimit) {
+            val txId = transactions.getString(0) ?: continue
+            val personName = transactions.getString(1) ?: ""
+            val isSupplier = transactions.getInt(2) == 1
+            if (txId.isBlank()) continue
+            val txSyncId = getOrCreateSyncLocalId(db, "transaction", txId)
+            if (hasSyncOperationOrMap(db, "transaction", txSyncId)) continue
+
+            val client = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, if (isSupplier) "1" else "0")
+            )
+            val clientId = if (client.moveToFirst()) client.getLong(0) else null
+            client.close()
+            if (clientId == null) continue
+
+            val clientSyncId = getOrCreateSyncLocalId(db, "client", clientId.toString())
+            if (!hasSyncOperationOrMap(db, "client", clientSyncId)) continue
+            enqueueTransactionSync(db, txId)
+            queued++
+        }
+        transactions.close()
+        return queued
     }
 
     private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String) {
