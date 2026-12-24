@@ -273,7 +273,7 @@ async def test_new_operation_id_cannot_duplicate_transaction_local_identity(db_s
     )
     await session.commit()
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(ValueError, match="Transaction status is required"):
         await _project(
             session, store, user, entity_type="transaction", local_id="same-tx-id",
             payload={
