@@ -24,7 +24,7 @@ class V25SyncClient(
 
     fun pairDevice(token: String, deviceId: String, deviceName: String, code: String): JSONObject =
         JSONObject(request(
-            "/api/v1/sync/devices/redeem", token,
+            "/api/v1/sync/devices/pair", token,
             JSONObject().put("code", code.trim().uppercase())
                 .put("device_id", deviceId).put("app_version", "25.0").put("device_name", deviceName)
         ))
