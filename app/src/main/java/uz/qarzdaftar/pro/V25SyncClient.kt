@@ -11,7 +11,7 @@ class V25SyncClient(
 ) {
     fun registerDevice(token: String, deviceId: String, deviceName: String) {
         request(
-            "/sync/devices",
+            "/api/v1/sync/devices",
             token,
             JSONObject()
                 .put("device_id", deviceId)
@@ -34,7 +34,7 @@ class V25SyncClient(
             )
         }
         val response = request(
-            "/sync/push",
+            "/api/v1/sync/push",
             token,
             JSONObject().put("device_id", deviceId).put("operations", batch)
         )
@@ -43,7 +43,7 @@ class V25SyncClient(
 
     fun pull(token: String, deviceId: String, cursor: String): JSONObject {
         val encodedCursor = URLEncoder.encode(cursor, "UTF-8")
-        val url = URL(baseUrl.trimEnd('/') + "/sync/pull?device_id=" + deviceId +
+        val url = URL(baseUrl.trimEnd('/') + "/api/v1/sync/pull?device_id=" + deviceId +
             "&cursor=" + encodedCursor + "&limit=200&entity_type=client&entity_type=product")
         val connection = url.openConnection() as HttpURLConnection
         try {
