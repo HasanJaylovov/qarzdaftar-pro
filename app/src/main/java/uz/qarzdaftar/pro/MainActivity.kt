@@ -574,7 +574,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (!c.moveToFirst()) { c.close(); return }
         val payload = JSONObject()
             .put("direction", if (c.getString(0) == "Chiqim") "out" else "in")
-            .put("category", c.getString(1) ?: "Umumiy")
+            .put("category", (c.getString(1) ?: "Umumiy").take(80))
             .put("amount", c.getLong(2))
             .put("currency", c.getString(3) ?: "UZS")
             .put("payment_type", c.getString(4) ?: "Naqd")
