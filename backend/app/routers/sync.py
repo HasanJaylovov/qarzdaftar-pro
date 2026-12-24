@@ -404,7 +404,7 @@ async def push_changes(
             ("client", "delete"): ("delete_customer", ()),
             ("transaction", "upsert"): (
                 "accept_payment" if operation.payload.get("kind") == "payment" else "create_debt",
-                ("manager", "cashier") if operation.payload.get("kind") == "payment" else ("manager",),
+                ("manager", "cashier"),
             ),
             ("transaction", "delete"): ("create_debt", ()),
             ("product", "upsert"): ("manage_products", ("manager",)),
