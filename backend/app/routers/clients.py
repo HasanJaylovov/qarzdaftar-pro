@@ -122,7 +122,7 @@ def _serialize(client: Client, balance: dict | None, ctx: TenantContext):
 
 @router.get("", response_model=list[ClientRead])
 async def list_clients(
-    ctx: TenantContext = Depends(require_permission("view_customers", default_roles=("manager",))),
+    ctx: TenantContext = Depends(require_permission("view_customers", default_roles=("manager", "cashier"))),
     db: AsyncSession = Depends(get_db),
 ):
     clients = await _client_rows(db, ctx.store_id, active=True)
