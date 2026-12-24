@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 import json
@@ -129,7 +130,8 @@ async def create_cash_entry(
     entry = CashEntry(
         id=entry_id, store_id=ctx.store_id, local_id=local_id, register_id=register.id,
         amount=payload.amount, currency=currency, direction=payload.direction,
-        category=payload.category.strip(), note=payload.note, created_by=ctx.user_id,
+        category=payload.category.strip(), note=payload.note,
+        occurred_at=datetime.now(timezone.utc), created_by=ctx.user_id,
     )
     db.add(entry)
     await publish_sync_change(
@@ -138,7 +140,7 @@ async def create_cash_entry(
             "register_id": str(register.id), "amount": str(payload.amount),
             "currency": currency, "direction": payload.direction,
             "category": payload.category.strip(), "payment_type": "cash",
-            "note": payload.note, "date": None,
+            "note": payload.note, "date": entry.occurred_at.isoformat(),
             "creator_label": "Web kassa",
         },
     )
