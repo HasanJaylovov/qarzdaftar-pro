@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import AuditLog, CashEntry, CashRegister, Store
+from app.sync_feed import publish_sync_change
 from app.tenancy import TenantContext, require_permission
 
 router = APIRouter(prefix="/cash", tags=["cash"])
@@ -124,12 +125,23 @@ async def create_cash_entry(
     if register is None:
         raise HTTPException(status_code=400, detail="Faol kassa tanlanmagan")
     entry_id = uuid4()
+    local_id = str(entry_id)
     entry = CashEntry(
-        id=entry_id, store_id=ctx.store_id, register_id=register.id,
+        id=entry_id, store_id=ctx.store_id, local_id=local_id, register_id=register.id,
         amount=payload.amount, currency=currency, direction=payload.direction,
         category=payload.category.strip(), note=payload.note, created_by=ctx.user_id,
     )
     db.add(entry)
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="cash_entry", local_id=local_id,
+        payload={
+            "register_id": str(register.id), "amount": str(payload.amount),
+            "currency": currency, "direction": payload.direction,
+            "category": payload.category.strip(), "payment_type": "cash",
+            "note": payload.note, "date": None,
+            "creator_label": "Web kassa",
+        },
+    )
     db.add(AuditLog(
         store_id=ctx.store_id, actor_user_id=ctx.user_id,
         action=f"cash.{payload.direction}", entity_type="cash_entry",
