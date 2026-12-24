@@ -1465,7 +1465,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadPrefsAndRestoreSession() {
         // Foydalanuvchi v12.0 da Login ekranini aniq ko'rishi uchun v12_auth_done flagini tekshiramiz
         val v12AuthDone = prefs.getBoolean("v12_auth_done", false)
-        isLoggedIn = v12AuthDone && prefs.getBoolean("is_logged_in", false)
+        // V25 server session is the only accepted login state; legacy local flags are not authentication.\n        isLoggedIn = V25SessionStore(this).load() != null
         userPhone = prefs.getString("user_phone", "") ?: ""
         userPassword = prefs.getString("user_password", "") ?: ""
         storeId = prefs.getString("store_id", "QF-101") ?: "QF-101"
@@ -7534,17 +7534,52 @@ $sheetsXml  </sheets>
                     renderSeparateRegisterPage()
                     return@setOnClickListener
                 }
-                storeName = savedStore
-                ownerName = savedOwner.ifEmpty { savedStore }
-                storeCategory = savedCat
-                storeCountry = savedCountry
-                userPhone = ph
-                isLoggedIn = true
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("user_phone", userPhone)
-                    .apply()
-                renderMainWorkspace()
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        val repository = V25AuthRepository(this@MainActivity)
+                        val result = withContext(Dispatchers.IO) { repository.login(ph, pw) }
+                        val session = when (result) {
+                            is V25AuthClient.LoginResult.Authenticated -> result.session
+                            is V25AuthClient.LoginResult.SelectStore -> {
+                                if (result.stores.isEmpty()) throw IllegalStateException("Hisob uchun do‘kon topilmadi.")
+                                val selected = CompletableDeferred<V25AuthClient.Session?>()
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Do‘konni tanlang")
+                                    .setItems(result.stores.map { it.storeName + " · " + it.role }.toTypedArray()) { _, index ->
+                                        CoroutineScope(Dispatchers.Main).launch {
+                                            try {
+                                                val next = withContext(Dispatchers.IO) {
+                                                    repository.login(ph, pw, result.stores[index].storeId)
+                                                }
+                                                selected.complete((next as? V25AuthClient.LoginResult.Authenticated)?.session)
+                                            } catch (error: Throwable) { selected.completeExceptionally(error) }
+                                        }
+                                    }
+                                    .setOnCancelListener { selected.complete(null) }
+                                    .show()
+                                selected.await() ?: return@launch
+                            }
+                        }
+                        storeName = savedStore
+                        ownerName = savedOwner.ifEmpty { savedStore }
+                        storeCategory = savedCat
+                        storeCountry = savedCountry
+                        userPhone = ph
+                        storeId = session.storeId
+                        isLoggedIn = true
+                        prefs.edit().putBoolean("v12_auth_done", true)
+                            .putBoolean("is_logged_in", true)
+                            .putString("user_phone", ph)
+                            .putString("store_id", session.storeId)
+                            .putString("store_name", savedStore)
+                            .putString("owner_name", ownerName)
+                            .putString("store_category", savedCat)
+                            .putString("store_country", savedCountry).apply()
+                        renderMainWorkspace()
+                    } catch (error: Throwable) {
+                        Toast.makeText(this@MainActivity, error.message ?: "Kirish amalga oshmadi", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         })
 
@@ -7735,22 +7770,31 @@ $sheetsXml  </sheets>
                 storeName = stName
                 ownerName = owName.ifEmpty { stName }
                 userPhone = ph
-                if (storeId.isEmpty()) storeId = "QF-" + (10000 + Random().nextInt(90000))
-                if (trialStartMillis == 0L) trialStartMillis = System.currentTimeMillis()
-                isLoggedIn = true
-                isRegisterMode = false
-
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("store_category", storeCategory)
-                    .putString("store_country", storeCountry)
-                    .putString("store_name", storeName)
-                    .putString("owner_name", ownerName)
-                    .putString("user_phone", userPhone)
-                    .putString("store_id", storeId)
-                    .putLong("trial_start_ms", trialStartMillis)
-                    .apply()
-                renderMainWorkspace()
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        val session = withContext(Dispatchers.IO) {
+                            V25AuthRepository(this@MainActivity).register(ph, owName.ifEmpty { stName }, stName, pw)
+                        }
+                        storeId = session.storeId
+                        if (trialStartMillis == 0L) trialStartMillis = System.currentTimeMillis()
+                        isLoggedIn = true
+                        isRegisterMode = false
+                        prefs.edit()
+                            .putBoolean("v12_auth_done", true)
+                            .putBoolean("is_logged_in", true)
+                            .putString("store_category", storeCategory)
+                            .putString("store_country", storeCountry)
+                            .putString("store_name", storeName)
+                            .putString("owner_name", ownerName)
+                            .putString("user_phone", userPhone)
+                            .putString("store_id", session.storeId)
+                            .putLong("trial_start_ms", trialStartMillis)
+                            .apply()
+                        renderMainWorkspace()
+                    } catch (error: Throwable) {
+                        Toast.makeText(this@MainActivity, error.message ?: "Ro‘yxatdan o‘tish amalga oshmadi", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         })
 
