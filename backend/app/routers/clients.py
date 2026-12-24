@@ -172,6 +172,8 @@ async def restore_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Archived client not found")
     client.is_active = True
+    if client.folder == "Arxiv":
+        client.folder = "Barchasi"
     if not client.legacy_id:
         client.legacy_id = f"web-{uuid4()}"
     await publish_sync_change(
