@@ -639,6 +639,21 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
     }
 
+    fun rebaseSyncOperation(operationId: String, serverVersion: Int, error: String) {
+        // A concurrent status change is safe to retry against the latest server version.
+        // Use a fresh operation UUID because the old request hash included its old version.
+        val values = ContentValues().apply {
+            put("operation_id", UUID.randomUUID().toString())
+            put("expected_version", serverVersion.coerceAtLeast(0))
+            put("state", "pending")
+            put("next_attempt_at", 0L)
+            put("attempt_count", 0)
+            putNull("last_error")
+            put("created_at", System.currentTimeMillis().toString())
+        }
+        writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+    }
+
     fun acknowledgeSyncOperation(operationId: String, entityType: String, localId: String, serverVersion: Int) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
