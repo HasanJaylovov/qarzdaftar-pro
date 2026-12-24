@@ -107,3 +107,18 @@ def test_product_unit_length_is_bounded():
         validate_sync_payload("product", "upsert", {
             "name": "Olma", "currency": "UZS", "unit": "x" * 25,
         })
+
+
+def test_transaction_can_disable_customer_sms_without_breaking_sync():
+    validate_sync_payload("transaction", "upsert", {
+        "client_local_id": "42", "kind": "debt", "amount": "50000",
+        "currency": "UZS", "sms_enabled": False,
+    })
+
+
+def test_transaction_sms_preference_must_be_boolean():
+    with pytest.raises(ValueError, match="sms_enabled"):
+        validate_sync_payload("transaction", "upsert", {
+            "client_local_id": "42", "kind": "debt", "amount": "50000",
+            "currency": "UZS", "sms_enabled": "no",
+        })
