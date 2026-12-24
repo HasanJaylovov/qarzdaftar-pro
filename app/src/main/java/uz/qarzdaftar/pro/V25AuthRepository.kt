@@ -46,7 +46,9 @@ class V25AuthRepository(private val context: Context) {
             client.refresh(current.refreshToken).also(sessions::save)
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
-                sessions.clear()
+                // Keep the encrypted local session. A rejected refresh token must not
+                // silently sign the user out or erase the offline workspace. Sync is
+                // paused until the user authenticates again; login replaces this session.
                 null
             } else throw error
         }
