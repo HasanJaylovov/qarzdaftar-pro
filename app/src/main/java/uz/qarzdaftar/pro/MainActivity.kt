@@ -2736,7 +2736,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 22, 24, 140)
+            setPadding(20, 18, 20, 120)
         }
 
         // Yuqori Bar: "Asosiy / Umumiy ma'lumotlar" + 🔔 + 👤
@@ -2746,10 +2746,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 18 }
         }
         val menuAvatar = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(86, 86).apply { rightMargin = 14 }
+            layoutParams = LinearLayout.LayoutParams(52, 52).apply { rightMargin = 12 }
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_qarzdaftar_logo)
-                layoutParams = FrameLayout.LayoutParams(86, 86, Gravity.CENTER)
+                layoutParams = FrameLayout.LayoutParams(52, 52, Gravity.CENTER)
             })
             setOnClickListener { showSideNavigationDrawerSheet() }
         }
@@ -2761,7 +2761,7 @@ class MainActivity : AppCompatActivity() {
         titleCol.addView(TextView(this).apply {
             text = "Asosiy"
             setTextColor(Color.parseColor("#0F172A"))
-            textSize = 21f
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
@@ -2776,7 +2776,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             background = glossyRoundBtnBg("#FFFFFF", "#E2E8F8")
             elevation = 3f
-            layoutParams = LinearLayout.LayoutParams(80, 80).apply { rightMargin = 10 }
+            layoutParams = LinearLayout.LayoutParams(44, 44).apply { rightMargin = 8 }
             setOnClickListener { showNotificationsSheet() }
         }
         val profQuickBtn = TextView(this).apply {
@@ -2785,7 +2785,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             background = glossyRoundBtnBg("#FFFFFF", "#E2E8F8")
             elevation = 3f
-            layoutParams = LinearLayout.LayoutParams(80, 80)
+            layoutParams = LinearLayout.LayoutParams(44, 44)
             setOnClickListener { currentBottomTab = 4; renderMainWorkspace() }
         }
 
@@ -2805,7 +2805,7 @@ class MainActivity : AppCompatActivity() {
         val heroCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = glossyPurpleGrad(34f)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#123C46"), Color.parseColor("#087F70"))).apply { cornerRadius = 26f }
             elevation = 10f
             setPadding(28, 28, 28, 28)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 16 }
@@ -2823,7 +2823,7 @@ class MainActivity : AppCompatActivity() {
         heroLeft.addView(TextView(this).apply {
             text = formatMoney(totalDebtUzs, "so'm")
             setTextColor(Color.WHITE)
-            textSize = 23f
+            textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 6, 0, 4)
         })
@@ -2840,7 +2840,7 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = 24f
                 setColor(Color.parseColor("#33FFFFFF"))
             }
-            layoutParams = LinearLayout.LayoutParams(96, 96)
+            layoutParams = LinearLayout.LayoutParams(64, 64)
         }
         heroCard.addView(heroLeft)
         heroCard.addView(heroRightIcon)
@@ -2855,11 +2855,11 @@ class MainActivity : AppCompatActivity() {
         val redPastelBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                cornerRadius = 28f
+                cornerRadius = 20f
                 setColor(Color.parseColor("#FFF0F0"))
                 setStroke(2, Color.parseColor("#FECDD3"))
             }
-            setPadding(24, 20, 24, 20)
+            setPadding(16, 16, 16, 16)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 }
             setOnClickListener { currentSortMode = "Summa"; renderMainWorkspace() }
         }
@@ -2919,7 +2919,7 @@ class MainActivity : AppCompatActivity() {
         // Bo'lim tablari: Mijozlar | Ta'minotchilar | Xodimlar
         val tabsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = glossyCard("#FFFFFF", "#E2E8F8", 28f)
+            background = glossyCard("#FFFFFF", "#E8EEF2", 20f)
             setPadding(6, 6, 6, 6)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 14 }
         }
