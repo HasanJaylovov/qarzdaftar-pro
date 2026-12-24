@@ -7017,7 +7017,7 @@ $sheetsXml  </sheets>
                         }
                     }
                 }
-                val target = relationshipTargets[relationshipId]
+                val target = relationshipId?.let { relationshipTargets[it] }
                 if (name.isNotBlank() && !target.isNullOrBlank()) result.add(Pair(name, target))
             }
             event = parser.next()
