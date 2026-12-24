@@ -35,12 +35,22 @@ class V25SyncWorker(
             val client = V25SyncClient()
             if (session.role == "owner") {
                 client.registerDevice(session.accessToken, deviceId, deviceName)
+                // The owner's main phone is the store's SIM-based SMS gateway.
+                // Register it once and keep the credential encrypted in Android Keystore.
+                val smsTokens = SmsGatewayTokenStore(applicationContext)
+                if (smsTokens.loadToken().isNullOrBlank()) {
+                    val gatewayToken = V25SmsGatewayClient().register(session.accessToken, deviceId, deviceName)
+                    smsTokens.saveToken(gatewayToken)
+                }
+                OwnerPhoneSmsScheduler.start(applicationContext)
             } else if (!preferences.getBoolean("paired_$deviceKey", false)) {
                 // Staff devices must be explicitly paired by the owner before any sync call.
                 return@withContext Result.success()
             }
 
             val database = QarzFyDatabase(applicationContext)
+            // Repair stale/zero balance columns on every sync run and after relogin.
+            database.reconcileSyncedClientBalances()
             // Only the owner phone performs the one-time, idempotent import of legacy local debts.
             val legacyQueued = if (session.role == "owner") database.enqueueLegacyDebtSyncBatch(50) else 0
             val pending = database.getPendingSyncOperations(50)
