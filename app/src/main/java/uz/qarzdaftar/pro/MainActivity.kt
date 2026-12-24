@@ -498,8 +498,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
     }
 
-    fun getSyncCursor(): String {
-        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = 'pull_cursor' LIMIT 1", null)
+    fun getSyncCursor(scope: String): String {
+        val key = "pull_cursor_" + scope
+        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = ? LIMIT 1", arrayOf(key))
         val value = if (c.moveToFirst()) c.getString(0) else ""
         c.close()
         return value ?: ""
@@ -583,9 +584,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
     }
 
-    fun saveSyncCursor(cursor: String) {
+    fun saveSyncCursor(scope: String, cursor: String) {
         val values = ContentValues().apply {
-            put("key", "pull_cursor")
+            put("key", "pull_cursor_" + scope)
             put("value", cursor)
             put("updated_at", nowStr())
         }
