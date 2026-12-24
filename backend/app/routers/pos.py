@@ -171,11 +171,11 @@ async def create_sale(
             id=uuid4(), sale_id=sale_id, store_id=ctx.store_id,
             method=payment.method, amount=payment.amount,
         ))
-        if payment.method == "cash":
+        if payment.method in ("cash", "card"):
             db.add(CashEntry(
                 id=uuid4(), store_id=ctx.store_id, register_id=register.id,
                 amount=payment.amount, currency=currency, direction="in",
-                category="POS savdo", payment_type="cash",
+                category="POS savdo", payment_type=payment.method,
                 note=f"Chek {receipt_no}", created_by=ctx.user_id,
             ))
         elif payment.method == "debt" and client:
