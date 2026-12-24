@@ -3,7 +3,7 @@ from uuid import uuid4
 import jwt
 import pytest
 
-from app.security import create_access_token, decode_access_token, hash_password, verify_password
+from app.security import create_access_token, create_refresh_token, decode_access_token, decode_refresh_token, hash_password, verify_password
 
 
 def test_password_hash_verifies_without_storing_plaintext():
@@ -31,5 +31,17 @@ def test_access_token_contains_tenant_claims():
 def test_wrong_token_type_is_rejected():
     from app.core.config import settings
     token = jwt.encode({"sub": str(uuid4()), "iss": settings.jwt_issuer, "type": "refresh"}, settings.jwt_secret, algorithm="HS256")
+    with pytest.raises(jwt.InvalidTokenError):
+        decode_access_token(token)
+
+
+def test_refresh_token_contains_tenant_claims_and_is_distinct_from_access():
+    user_id, store_id = uuid4(), uuid4()
+    token = create_refresh_token(user_id, store_id, "owner")
+    claims = decode_refresh_token(token)
+    assert claims["sub"] == str(user_id)
+    assert claims["store_id"] == str(store_id)
+    assert claims["role"] == "owner"
+    assert claims["type"] == "refresh"
     with pytest.raises(jwt.InvalidTokenError):
         decode_access_token(token)
