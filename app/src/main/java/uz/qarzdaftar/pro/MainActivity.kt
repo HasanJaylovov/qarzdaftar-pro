@@ -1680,13 +1680,26 @@ class MainActivity : AppCompatActivity() {
     private val v25ForegroundSyncHandler = Handler(Looper.getMainLooper())
     private val v25ForegroundSyncPoll = object : Runnable {
         override fun run() {
-            if (V25SessionStore(this@MainActivity).load() != null) {
+            val session = V25SessionStore(this@MainActivity).load()
+            if (session != null) {
+                // WorkManager applies server changes on its own database instance. Observe
+                // its durable marker here so an already-open owner screen redraws from SQLite.
+                val scope = session.storeId + "_" + session.userId
+                val appliedAt = getSharedPreferences("qarzfy_v25_sync_state", Context.MODE_PRIVATE)
+                    .getLong("last_pull_applied_$scope", 0L)
+                if (appliedAt > lastUiAppliedSyncAt) {
+                    lastUiAppliedSyncAt = appliedAt
+                    if (isLoggedIn && isPinUnlockedThisSession && ::rootLayout.isInitialized) {
+                        runOnUiThread { renderMainWorkspace() }
+                    }
+                }
                 V25SyncScheduler.kick(this@MainActivity)
                 v25ForegroundSyncHandler.postDelayed(this, 30_000L)
             }
         }
     }
     private var isRemoteSyncRunning = false
+    private var lastUiAppliedSyncAt = 0L
     private val remoteAdminBaseUrl = "https://hasanjaylovov.pythonanywhere.com"
     private var lastBackgroundTimestampMs = 0L
     private var autoLockTimeoutSeconds = 30L
