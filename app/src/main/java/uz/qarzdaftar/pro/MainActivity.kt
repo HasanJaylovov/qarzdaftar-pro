@@ -716,13 +716,16 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                 if (client.moveToFirst()) {
                                     val personName = payload.optString("person_name_snapshot", payload.optString("person_name", client.getString(0) ?: ""))
                                     val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone", client.getString(1) ?: ""))
+                                    val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
+                                    val amount = payload.optDouble("amount", 0.0)
+                                    val currency = payload.optString("currency", "UZS")
                                     val values = ContentValues().apply {
                                         put("tx_id", remoteId)
-                                        put("kind", if (payload.optString("kind") == "debt") "Chiqim" else "Kirim")
+                                        put("kind", localKind)
                                         put("person_name", personName)
                                         put("person_phone", personPhone)
-                                        put("amount", payload.optDouble("amount", 0.0).toLong())
-                                        put("currency", payload.optString("currency", "UZS"))
+                                        put("amount", amount.toLong())
+                                        put("currency", currency)
                                         put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
                                         put("due_date", payload.optString("due_date", ""))
                                         put("note", payload.optString("note", ""))
@@ -730,6 +733,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                         put("is_supplier", if (payload.has("is_supplier")) if (payload.optBoolean("is_supplier")) 1 else 0 else client.getInt(2))
                                     }
                                     val localId = db.insertOrThrow("transactions", null, values).toString()
+                                    // Rebuild the current balance from the imported opening balance plus
+                                    // each unique financial transaction. The identity check above prevents
+                                    // applying this delta twice on repeated pulls.
+                                    val signedAmount = if (localKind == "Chiqim") -amount else amount
+                                    if (currency == "USD") {
+                                        db.execSQL("UPDATE clients SET bal_usd = COALESCE(bal_usd, 0) + ? WHERE id = ?",
+                                            arrayOf<Any>(signedAmount, localClientId))
+                                    } else {
+                                        db.execSQL("UPDATE clients SET bal_uzs = COALESCE(bal_uzs, 0) + ? WHERE id = ?",
+                                            arrayOf<Any>(signedAmount.toLong(), localClientId))
+                                    }
                                     db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
                                         put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
                                     }, SQLiteDatabase.CONFLICT_REPLACE)
