@@ -6055,42 +6055,9 @@ class MainActivity : AppCompatActivity() {
             for (i in 1..6) {
                 val sBytes = allEntries["xl/worksheets/sheet$i.xml"] ?: continue
                 val sName = if (i - 1 < sheetNames.size) sheetNames[i - 1] else "Sheet$i"
-                val sXml = String(sBytes, Charsets.UTF_8)
-                val rows = mutableListOf<List<String>>()
-
-                val rowMatcher = java.util.regex.Pattern.compile("<row[^>]*>(.*?)</row>", java.util.regex.Pattern.DOTALL).matcher(sXml)
-                while (rowMatcher.find()) {
-                    val rowContent = rowMatcher.group(1) ?: ""
-                    val rowVals = mutableListOf<String>()
-                    val cellMatcher = java.util.regex.Pattern.compile("<c[^>]*r=\"([A-Z]+)[0-9]+\"[^>]*>(.*?)</c>", java.util.regex.Pattern.DOTALL).matcher(rowContent)
-                    val cellMap = mutableMapOf<String, String>()
-                    while (cellMatcher.find()) {
-                        val col = cellMatcher.group(1) ?: ""
-                        val cBody = cellMatcher.group(2) ?: ""
-                        var cellVal = ""
-                        if (cBody.contains("<is><t>")) {
-                            val tm = java.util.regex.Pattern.compile("<t[^>]*>(.*?)</t>", java.util.regex.Pattern.DOTALL).matcher(cBody)
-                            if (tm.find()) cellVal = xmlUnescape(tm.group(1) ?: "")
-                        } else if (cBody.contains("<v>")) {
-                            val vm = java.util.regex.Pattern.compile("<v>(.*?)</v>").matcher(cBody)
-                            if (vm.find()) {
-                                val rawNum = vm.group(1) ?: ""
-                                cellVal = if (cellMatcher.group(0)?.contains("t=\"s\"") == true) {
-                                    val idx = rawNum.toIntOrNull() ?: 0
-                                    if (idx < sharedStrings.size) sharedStrings[idx] else rawNum
-                                } else {
-                                    rawNum
-                                }
-                            }
-                        }
-                        cellMap[col] = cellVal
-                    }
-                    val colLetters = arrayOf("A", "B", "C", "D", "E", "F", "G", "H", "I")
-                    for (cl in colLetters) {
-                        rowVals.add(cellMap[cl] ?: "")
-                    }
-                    rows.add(rowVals)
-                }
+                // Parse worksheet XML structurally. Regex parsing missed valid Excel
+                // inline strings when Excel adds xml:space or other cell attributes.
+                val rows = parseSingleWorksheetXml(sBytes, sharedStrings)
                 sheetMap[sName] = rows
             }
 
@@ -6193,6 +6160,13 @@ class MainActivity : AppCompatActivity() {
                         db.insertKassaDirect(kType, kCat, kAmt, kCur, kPay, kDate, kNote, kCreator)
                     }
                 }
+            }
+
+            // Rebuild each customer's opening balance AFTER importing both balance
+            // rows and transaction history. This replaces any earlier pending client
+            // snapshot and prevents a zero/stale balance on paired cashier devices.
+            (db.getPersons(false) + db.getPersons(true)).forEach { person ->
+                db.enqueueClientSync(db.writableDatabase, person.id.toLong())
             }
 
             true
@@ -6918,7 +6892,7 @@ $sheetsXml  </sheets>
                     } else {
                         parseCsvSmartLines(String(bytes, Charsets.UTF_8).lines())
                     }
-                    Toast.makeText(this, "✅ Jami $importedCount ta yozuv import qilindi!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, if (importedCount) "✅ Excel ma'lumotlari import qilindi. Mijozlar, balanslar va tranzaksiyalarni tekshiring." else "⚠️ Excel faylidan ma'lumot o'qilmadi. Fayl sahifalari va ustunlarini tekshiring.", Toast.LENGTH_LONG).show()
                     renderMainWorkspace()
                 } catch (e: Exception) {
                     Toast.makeText(this, "Import xatosi: ${e.message}", Toast.LENGTH_LONG).show()
