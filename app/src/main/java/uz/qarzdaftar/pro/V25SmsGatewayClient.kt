@@ -11,7 +11,7 @@ data class OwnerSmsJob(val id: String, val phone: String, val message: String)
 class SmsGatewayApiException(val statusCode: Int, message: String) : Exception(message)
 
 class V25SmsGatewayClient(
-    private val baseUrl: String = V25AuthClient.STAGING_BASE_URL
+    private val baseUrl: String = V25AuthClient.DEFAULT_BASE_URL
 ) {
     fun register(accessToken: String, deviceId: String, deviceName: String): String {
         val body = JSONObject().put("device_id", deviceId).put("device_name", deviceName)
