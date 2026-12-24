@@ -59,6 +59,17 @@ class V25AuthClient(
         return parseSession(request("/api/v1/auth/register", body, expectedCode = 201))
     }
 
+    fun pairByCode(code: String, deviceId: String, deviceName: String): Session {
+        require(code.trim().length in 8..16) { "Ulash kodini tekshiring." }
+        require(deviceId.isNotBlank()) { "Qurilma identifikatori topilmadi." }
+        val body = JSONObject()
+            .put("code", code.trim().uppercase())
+            .put("device_id", deviceId)
+            .put("app_version", "25.0")
+            .put("device_name", deviceName.take(120))
+        return parseSession(request("/api/v1/sync/devices/pair", body))
+    }
+
     fun refresh(refreshToken: String): Session {
         require(refreshToken.isNotBlank()) { "Refresh token is missing." }
         return parseSession(request("/api/v1/auth/refresh", JSONObject().put("refresh_token", refreshToken)))
