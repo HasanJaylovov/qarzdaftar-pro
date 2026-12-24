@@ -917,8 +917,13 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             // Apply the server's status transition to the mapped local row.
                             val remoteStatus = payload.optString("status")
                             if (remoteStatus.isNotBlank()) {
-                                db.update("transactions", ContentValues().apply { put("status", remoteStatus) },
-                                    "id = ?", arrayOf(mappedLocalId))
+                                val statusValues = ContentValues().apply { put("status", remoteStatus) }
+                                val updatedByRowId = db.update("transactions", statusValues, "id = ?", arrayOf(mappedLocalId))
+                                if (updatedByRowId == 0) {
+                                    // Locally-created rows use tx_id as their sync identity;
+                                    // remotely-created rows use the SQLite row id.
+                                    db.update("transactions", statusValues, "tx_id = ?", arrayOf(mappedLocalId))
+                                }
                             }
                         }
                     }
