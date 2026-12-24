@@ -545,7 +545,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             for (index in 0 until changes.length()) {
                 val change = changes.optJSONObject(index) ?: continue
                 val entityType = change.optString("entity_type")
-                if (entityType != "client" && entityType != "product") continue
+                if (entityType !in setOf("client", "product", "transaction", "cash_entry")) continue
                 val remoteId = change.optString("local_id")
                 if (remoteId.isBlank()) continue
                 val version = change.optInt("version", 0)
@@ -559,65 +559,111 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
                 if (change.optBoolean("is_deleted", false)) {
                     if (!mappedLocalId.isNullOrBlank()) {
-                        if (entityType == "client") {
-                            // Keep the row and identity so pending offline transactions retain their client link.
-                            db.update("clients", ContentValues().apply { put("folder", "Arxiv") },
+                        when (entityType) {
+                            "client" -> db.update("clients", ContentValues().apply { put("folder", "Arxiv") },
                                 "id = ?", arrayOf(mappedLocalId))
-                        } else {
-                            db.delete("products", "id = ?", arrayOf(mappedLocalId))
-                            db.delete(
-                                "sync_local_identity",
-                                "entity_type = ? AND local_row_id = ?",
-                                arrayOf(entityType, mappedLocalId)
-                            )
+                            "product" -> db.delete("products", "id = ?", arrayOf(mappedLocalId))
+                        }
+                        if (entityType in setOf("client", "product")) {
+                            db.delete("sync_local_identity", "entity_type = ? AND local_row_id = ?", arrayOf(entityType, mappedLocalId))
                         }
                     }
-                } else if (entityType == "client") {
-                    val values = ContentValues().apply {
-                        put("name", payload.optString("name"))
-                        put("phone", payload.optString("phone"))
-                        put("address", payload.optString("address"))
-                        put("folder", payload.optString("folder", "Barchasi"))
-                        put("due_date", payload.optString("due_date"))
-                        put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
-                        put("created_at", nowStr())
+                } else when (entityType) {
+                    "client" -> {
+                        val values = ContentValues().apply {
+                            put("name", payload.optString("name"))
+                            put("phone", payload.optString("phone"))
+                            put("address", payload.optString("address"))
+                            put("folder", payload.optString("folder", "Barchasi"))
+                            put("due_date", payload.optString("due_date"))
+                            put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
+                            put("created_at", nowStr())
+                        }
+                        val localId = if (mappedLocalId.isNullOrBlank()) {
+                            val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
+                            if (opening.has("UZS")) values.put("bal_uzs", opening.optDouble("UZS").toLong())
+                            if (opening.has("USD")) values.put("bal_usd", opening.optDouble("USD"))
+                            db.insertOrThrow("clients", null, values).toString()
+                        } else {
+                            db.update("clients", values, "id = ?", arrayOf(mappedLocalId))
+                            mappedLocalId
+                        }
+                        db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                            put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                        }, SQLiteDatabase.CONFLICT_REPLACE)
                     }
-                    val localId = if (mappedLocalId.isNullOrBlank()) {
-                        val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
-                        if (opening.has("UZS")) values.put("bal_uzs", opening.optDouble("UZS").toLong())
-                        if (opening.has("USD")) values.put("bal_usd", opening.optDouble("USD"))
-                        db.insertOrThrow("clients", null, values).toString()
-                    } else {
-                        db.update("clients", values, "id = ?", arrayOf(mappedLocalId))
-                        mappedLocalId
+                    "product" -> {
+                        val values = ContentValues().apply {
+                            put("name", payload.optString("name"))
+                            put("barcode", payload.optString("barcode"))
+                            put("qty", payload.optDouble("quantity", 0.0))
+                            put("unit", payload.optString("unit", "dona"))
+                            put("cost_price", payload.optDouble("cost_price", 0.0))
+                            put("sale_price", payload.optDouble("sale_price", 0.0))
+                            put("currency", payload.optString("currency", "UZS"))
+                            put("supplier", payload.optString("supplier"))
+                        }
+                        val localId = if (mappedLocalId.isNullOrBlank()) db.insertOrThrow("products", null, values).toString()
+                            else { db.update("products", values, "id = ?", arrayOf(mappedLocalId)); mappedLocalId }
+                        db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                            put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                        }, SQLiteDatabase.CONFLICT_REPLACE)
                     }
-                    db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
-                        put("entity_type", entityType)
-                        put("local_row_id", localId)
-                        put("sync_local_id", remoteId)
-                    }, SQLiteDatabase.CONFLICT_REPLACE)
-                } else {
-                    val values = ContentValues().apply {
-                        put("name", payload.optString("name"))
-                        put("barcode", payload.optString("barcode"))
-                        put("qty", payload.optDouble("quantity", 0.0))
-                        put("unit", payload.optString("unit", "dona"))
-                        put("cost_price", payload.optDouble("cost_price", 0.0))
-                        put("sale_price", payload.optDouble("sale_price", 0.0))
-                        put("currency", payload.optString("currency", "UZS"))
-                        put("supplier", payload.optString("supplier"))
+                    "transaction" -> {
+                        // Financial entries are append-only. The sync UUID is the deduplication key.
+                        if (mappedLocalId.isNullOrBlank()) {
+                            val clientSyncId = payload.optString("client_local_id")
+                            val clientCursor = db.rawQuery(
+                                "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
+                                arrayOf(clientSyncId)
+                            )
+                            val localClientId = if (clientCursor.moveToFirst()) clientCursor.getString(0) else null
+                            clientCursor.close()
+                            if (localClientId != null) {
+                                val client = db.rawQuery("SELECT name, phone, is_supplier FROM clients WHERE id = ? LIMIT 1", arrayOf(localClientId))
+                                if (client.moveToFirst()) {
+                                    val personName = payload.optString("person_name_snapshot", payload.optString("person_name", client.getString(0) ?: ""))
+                                    val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone", client.getString(1) ?: ""))
+                                    val values = ContentValues().apply {
+                                        put("tx_id", remoteId)
+                                        put("kind", if (payload.optString("kind") == "debt") "Chiqim" else "Kirim")
+                                        put("person_name", personName)
+                                        put("person_phone", personPhone)
+                                        put("amount", payload.optDouble("amount", 0.0).toLong())
+                                        put("currency", payload.optString("currency", "UZS"))
+                                        put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
+                                        put("due_date", payload.optString("due_date", ""))
+                                        put("note", payload.optString("note", ""))
+                                        put("status", payload.optString("status", "Faol"))
+                                        put("is_supplier", if (payload.has("is_supplier")) if (payload.optBoolean("is_supplier")) 1 else 0 else client.getInt(2))
+                                    }
+                                    val localId = db.insertOrThrow("transactions", null, values).toString()
+                                    db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                        put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                                    }, SQLiteDatabase.CONFLICT_REPLACE)
+                                }
+                                client.close()
+                            }
+                        }
                     }
-                    val localId = if (mappedLocalId.isNullOrBlank()) {
-                        db.insertOrThrow("products", null, values).toString()
-                    } else {
-                        db.update("products", values, "id = ?", arrayOf(mappedLocalId))
-                        mappedLocalId
+                    "cash_entry" -> {
+                        if (mappedLocalId.isNullOrBlank()) {
+                            val values = ContentValues().apply {
+                                put("type", if (payload.optString("direction") == "out") "Chiqim" else "Kirim")
+                                put("category", payload.optString("category", "Kassa"))
+                                put("amount", payload.optDouble("amount", 0.0).toLong())
+                                put("currency", payload.optString("currency", "UZS"))
+                                put("pay_type", payload.optString("payment_type", "cash"))
+                                put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
+                                put("note", payload.optString("note", ""))
+                                put("creator", payload.optString("creator_label", "Sinxronlangan"))
+                            }
+                            val localId = db.insertOrThrow("kassa", null, values).toString()
+                            db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
                     }
-                    db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
-                        put("entity_type", entityType)
-                        put("local_row_id", localId)
-                        put("sync_local_id", remoteId)
-                    }, SQLiteDatabase.CONFLICT_REPLACE)
                 }
 
                 db.insertWithOnConflict("sync_entity_map", null, ContentValues().apply {
@@ -629,6 +675,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 }, SQLiteDatabase.CONFLICT_REPLACE)
             }
         }
+        onDataChangedCallback?.invoke()
     }
 
     fun saveSyncCursor(scope: String, cursor: String) {
