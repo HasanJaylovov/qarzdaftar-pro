@@ -120,6 +120,9 @@ async def create_sale(
     if len({item.product_id for item in payload.items}) != len(payload.items):
         raise HTTPException(status_code=422, detail="Bir mahsulot savatda bir qatorda bo‘lishi kerak")
 
+    # Serialize POS feed writes with offline sync pushes so pull cursors stay ordered.
+    await db.scalar(select(Store).where(Store.id == ctx.store_id).with_for_update())
+
     product_ids = sorted({item.product_id for item in payload.items}, key=str)
     products = await db.scalars(
         select(Product).where(
@@ -145,9 +148,6 @@ async def create_sale(
     paid_total = sum((p.amount for p in payload.payments), Decimal("0"))
     if paid_total != total:
         raise HTTPException(status_code=422, detail="To‘lovlar yig‘indisi savdo jami bilan teng bo‘lishi kerak")
-
-    # Serialize POS feed writes with offline sync pushes so pull cursors stay ordered.
-    await db.scalar(select(Store).where(Store.id == ctx.store_id).with_for_update())
 
     sale_id = uuid4()
     receipt_no = f"QF-{sale_id.hex[:10].upper()}"
