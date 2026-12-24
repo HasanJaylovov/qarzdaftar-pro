@@ -356,6 +356,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("person_name", name)
             .put("person_phone", phone)
             .put("is_supplier", supplier)
+            .put("sms_enabled", ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
         c.close()
         enqueueSyncOperation(db, "transaction", txId, payload)
     }
