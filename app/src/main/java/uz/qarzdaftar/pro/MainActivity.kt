@@ -6925,12 +6925,12 @@ $sheetsXml  </sheets>
             data?.data?.let { uri ->
                 try {
                     val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return
-                    val importedCount = if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+                    val importSucceeded = if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
                         parseXlsxZipBytes(bytes)
                     } else {
-                        parseCsvSmartLines(String(bytes, Charsets.UTF_8).lines())
+                        parseCsvSmartLines(String(bytes, Charsets.UTF_8).lines()) > 0
                     }
-                    Toast.makeText(this, if (importedCount) "✅ Excel ma'lumotlari import qilindi. Mijozlar, balanslar va tranzaksiyalarni tekshiring." else "⚠️ Excel faylidan ma'lumot o'qilmadi. Fayl sahifalari va ustunlarini tekshiring.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, if (importSucceeded) "✅ Excel ma'lumotlari import qilindi. Mijozlar, balanslar va tranzaksiyalarni tekshiring." else "⚠️ Excel faylidan ma'lumot o'qilmadi. Fayl sahifalari va ustunlarini tekshiring.", Toast.LENGTH_LONG).show()
                     renderMainWorkspace()
                 } catch (e: Exception) {
                     Toast.makeText(this, "Import xatosi: ${e.message}", Toast.LENGTH_LONG).show()
