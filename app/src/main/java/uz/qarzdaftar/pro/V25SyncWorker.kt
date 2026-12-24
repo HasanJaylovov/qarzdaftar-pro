@@ -37,6 +37,9 @@ class V25SyncWorker(
             if (pending.isEmpty()) return@withContext Result.success()
 
             val results = client.push(session.accessToken, deviceId, pending)
+            if (!SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
+                OwnerPhoneSmsScheduler.start(applicationContext)
+            }
             val handled = HashSet<String>()
             for (index in 0 until results.length()) {
                 val result = results.optJSONObject(index) ?: continue
