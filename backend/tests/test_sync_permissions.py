@@ -2,6 +2,7 @@ import json
 from types import SimpleNamespace
 
 from app.routers.sync import _visible_to_role
+from app.tenancy import TenantContext, has_permission
 
 
 def change(entity_type: str, payload: dict | None = None):
@@ -43,3 +44,24 @@ def test_employee_visibility_requires_explicit_permission():
         change("client"),
         json.dumps({"view_customers": True}),
     )
+
+def test_cashier_can_create_or_update_customer_profile_before_debt():
+    cashier = TenantContext(
+        user_id=__import__("uuid").uuid4(),
+        store_id=__import__("uuid").uuid4(),
+        role="cashier",
+        permissions="{}",
+    )
+    assert has_permission(cashier, "add_customer", default_roles=("manager", "cashier"))
+    assert not has_permission(cashier, "delete_customer", default_roles=())
+
+
+def test_cashier_explicitly_disabled_customer_creation_is_respected():
+    cashier = TenantContext(
+        user_id=__import__("uuid").uuid4(),
+        store_id=__import__("uuid").uuid4(),
+        role="cashier",
+        permissions='{"add_customer": false}',
+    )
+    assert not has_permission(cashier, "add_customer", default_roles=("manager", "cashier"))
+
