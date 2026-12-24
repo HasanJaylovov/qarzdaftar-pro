@@ -861,101 +861,114 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         }, SQLiteDatabase.CONFLICT_REPLACE)
                     }
                     "transaction" -> {
-                        // Financial entries are append-only. The sync UUID is the deduplication key.
-                        if (mappedLocalId.isNullOrBlank()) {
-                            val clientSyncId = payload.optString("client_local_id")
-                            val personName = payload.optString("person_name_snapshot", payload.optString("person_name"))
-                            val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone"))
-                            val isSupplier = payload.optBoolean("is_supplier")
-                            val clientCursor = db.rawQuery(
-                                "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
-                                arrayOf(clientSyncId)
+                        // A pull can encounter an existing identity mapping whose local row
+                        // was removed by an older app build, or whose mapping stores tx_id
+                        // instead of SQLite id. Resolve the actual row before deciding to skip.
+                        val clientSyncId = payload.optString("client_local_id")
+                        val personName = payload.optString("person_name_snapshot", payload.optString("person_name"))
+                        val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone"))
+                        val isSupplier = payload.optBoolean("is_supplier")
+
+                        val clientIdentity = db.rawQuery(
+                            "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
+                            arrayOf(clientSyncId)
+                        )
+                        var localClientId = if (clientIdentity.moveToFirst()) clientIdentity.getString(0) else null
+                        clientIdentity.close()
+
+                        if (!localClientId.isNullOrBlank()) {
+                            val exists = db.rawQuery("SELECT 1 FROM clients WHERE id = ? LIMIT 1", arrayOf(localClientId))
+                            val valid = exists.moveToFirst()
+                            exists.close()
+                            if (!valid) localClientId = null
+                        }
+
+                        if (localClientId.isNullOrBlank()) {
+                            val match = db.rawQuery(
+                                "SELECT id FROM clients WHERE name = ? AND phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                                arrayOf(personName, personPhone, if (isSupplier) "1" else "0")
                             )
-                            var localClientId = if (clientCursor.moveToFirst()) clientCursor.getString(0) else null
-                            clientCursor.close()
+                            localClientId = if (match.moveToFirst()) match.getString(0) else null
+                            match.close()
+                        }
 
-                            // Recover if this phone already has the customer under its legacy local row,
-                            // or if an earlier pull advanced past the customer event.
-                            if (localClientId.isNullOrBlank()) {
-                                val match = db.rawQuery(
-                                    "SELECT id FROM clients WHERE name = ? AND phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                                    arrayOf(personName, personPhone, if (isSupplier) "1" else "0")
-                                )
-                                localClientId = if (match.moveToFirst()) match.getString(0) else null
-                                match.close()
+                        if (localClientId.isNullOrBlank()) {
+                            if (personName.isBlank()) {
+                                throw IllegalStateException("Cannot apply synced transaction $remoteId: customer name is missing")
                             }
+                            val clientValues = ContentValues().apply {
+                                put("name", personName)
+                                put("phone", personPhone)
+                                put("address", "")
+                                put("folder", "Barchasi")
+                                put("due_date", "")
+                                put("is_supplier", if (isSupplier) 1 else 0)
+                                put("created_at", nowStr())
+                                put("bal_uzs", 0L)
+                                put("bal_usd", 0.0)
+                                put("sync_opening_bal_uzs", 0L)
+                                put("sync_opening_bal_usd", 0.0)
+                                put("sync_balance_initialized", 1)
+                            }
+                            localClientId = db.insertOrThrow("clients", null, clientValues).toString()
+                        }
 
-                            // Never silently discard a debt because its customer profile was not mapped.
-                            // Create the minimum local customer from the transaction snapshot if necessary.
-                            if (localClientId.isNullOrBlank()) {
-                                if (personName.isBlank()) {
-                                    throw IllegalStateException("Cannot apply synced transaction $remoteId: customer name is missing")
-                                }
-                                val clientValues = ContentValues().apply {
-                                    put("name", personName)
-                                    put("phone", personPhone)
-                                    put("address", "")
-                                    put("folder", "Barchasi")
-                                    put("due_date", "")
-                                    put("is_supplier", if (isSupplier) 1 else 0)
-                                    put("created_at", nowStr())
-                                    put("bal_uzs", 0L)
-                                    put("bal_usd", 0.0)
-                                    put("sync_opening_bal_uzs", 0L)
-                                    put("sync_opening_bal_usd", 0.0)
-                                    put("sync_balance_initialized", 1)
-                                }
-                                localClientId = db.insertOrThrow("clients", null, clientValues).toString()
-                            }
-                            if (!clientSyncId.isNullOrBlank()) {
-                                db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
-                                    put("entity_type", "client")
-                                    put("local_row_id", localClientId)
-                                    put("sync_local_id", clientSyncId)
-                                }, SQLiteDatabase.CONFLICT_REPLACE)
-                            }
+                        if (!clientSyncId.isNullOrBlank()) {
+                            db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                put("entity_type", "client")
+                                put("local_row_id", localClientId)
+                                put("sync_local_id", clientSyncId)
+                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
 
-                            val client = db.rawQuery("SELECT name, phone, is_supplier FROM clients WHERE id = ? LIMIT 1", arrayOf(localClientId))
-                            if (client.moveToFirst()) {
-                                val resolvedName = personName.ifBlank { client.getString(0) ?: "" }
-                                val resolvedPhone = personPhone.ifBlank { client.getString(1) ?: "" }
-                                val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
-                                val amount = payload.optDouble("amount", 0.0)
-                                val currency = payload.optString("currency", "UZS")
-                                val values = ContentValues().apply {
-                                    put("tx_id", remoteId)
-                                    put("kind", localKind)
-                                    put("person_name", resolvedName)
-                                    put("person_phone", resolvedPhone)
-                                    put("amount", amount.toLong())
-                                    put("currency", currency)
-                                    put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
-                                    put("due_date", payload.optString("due_date", ""))
-                                    put("note", payload.optString("note", ""))
-                                    put("status", payload.optString("status", "Faol"))
-                                    put("is_supplier", if (payload.has("is_supplier")) if (isSupplier) 1 else 0 else client.getInt(2))
-                                }
-                                val localId = db.insertOrThrow("transactions", null, values).toString()
-                                recalculateSyncedClientBalance(db, localClientId!!)
-                                db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
-                                    put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
-                                }, SQLiteDatabase.CONFLICT_REPLACE)
-                            }
-                            client.close()
-                        } else if (!mappedLocalId.isNullOrBlank()) {
-                            // Existing local financial rows are immutable except for status.
-                            // Apply the server's status transition to the mapped local row.
+                        // Resolve by both mapped SQLite id and stable remote tx_id. Never
+                        // drop an incoming ledger entry merely because an identity map exists.
+                        val existingTx = db.rawQuery(
+                            "SELECT id, tx_id FROM transactions WHERE id = ? OR tx_id = ? LIMIT 1",
+                            arrayOf(mappedLocalId ?: "", remoteId)
+                        )
+                        val existingRowId = if (existingTx.moveToFirst()) existingTx.getString(0) else null
+                        existingTx.close()
+
+                        if (!existingRowId.isNullOrBlank()) {
                             val remoteStatus = payload.optString("status")
                             if (remoteStatus.isNotBlank()) {
-                                val statusValues = ContentValues().apply { put("status", remoteStatus) }
-                                val updatedByRowId = db.update("transactions", statusValues, "id = ?", arrayOf(mappedLocalId))
-                                if (updatedByRowId == 0) {
-                                    // Locally-created rows use tx_id as their sync identity;
-                                    // remotely-created rows use the SQLite row id.
-                                    db.update("transactions", statusValues, "tx_id = ?", arrayOf(mappedLocalId))
-                                }
+                                db.update("transactions", ContentValues().apply { put("status", remoteStatus) },
+                                    "id = ?", arrayOf(existingRowId))
                             }
+                            if (mappedLocalId.isNullOrBlank()) {
+                                db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                    put("entity_type", entityType)
+                                    put("local_row_id", existingRowId)
+                                    put("sync_local_id", remoteId)
+                                }, SQLiteDatabase.CONFLICT_REPLACE)
+                            }
+                        } else {
+                            val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
+                            val values = ContentValues().apply {
+                                put("tx_id", remoteId)
+                                put("kind", localKind)
+                                put("person_name", personName)
+                                put("person_phone", personPhone)
+                                put("amount", payload.optDouble("amount", 0.0).toLong())
+                                put("currency", payload.optString("currency", "UZS"))
+                                put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
+                                put("due_date", payload.optString("due_date", ""))
+                                put("note", payload.optString("note", ""))
+                                put("status", payload.optString("status", "Faol"))
+                                put("is_supplier", if (isSupplier) 1 else 0)
+                            }
+                            val localRowId = db.insertOrThrow("transactions", null, values).toString()
+                            db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                put("entity_type", entityType)
+                                put("local_row_id", localRowId)
+                                put("sync_local_id", remoteId)
+                            }, SQLiteDatabase.CONFLICT_REPLACE)
                         }
+
+                        // Recompute even for an already-mapped row. The previous path only
+                        // recalculated after inserts, leaving owner balances stale on updates.
+                        recalculateSyncedClientBalance(db, localClientId!!)
                     }
                     "cash_entry" -> {
                         if (mappedLocalId.isNullOrBlank()) {
