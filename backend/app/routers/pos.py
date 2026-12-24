@@ -212,19 +212,53 @@ async def create_sale(
             method=payment.method, amount=payment.amount,
         ))
         if payment.method in ("cash", "card"):
-            db.add(CashEntry(
-                id=uuid4(), store_id=ctx.store_id, register_id=register.id,
-                amount=payment.amount, currency=currency, direction="in",
-                category="POS savdo", payment_type=payment.method,
+            cash_entry_id = uuid4()
+            cash_local_id = str(cash_entry_id)
+            cash_entry = CashEntry(
+                id=cash_entry_id, store_id=ctx.store_id, register_id=register.id,
+                local_id=cash_local_id, amount=payment.amount, currency=currency,
+                direction="in", category="POS savdo", payment_type=payment.method,
                 note=f"Chek {receipt_no}", created_by=ctx.user_id,
+            )
+            db.add(cash_entry)
+            cash_payload = {
+                "register_id": str(register.id), "amount": str(payment.amount),
+                "currency": currency, "direction": "in", "category": "POS savdo",
+                "payment_type": payment.method, "note": f"Chek {receipt_no}",
+                "date": datetime.now().astimezone().isoformat(), "creator_label": "POS",
+            }
+            db.add(SyncRecord(
+                store_id=ctx.store_id, entity_type="cash_entry", local_id=cash_local_id,
+                payload=cash_payload, version=1, is_deleted=False,
+            ))
+            db.add(SyncChange(
+                store_id=ctx.store_id, entity_type="cash_entry", local_id=cash_local_id,
+                payload=cash_payload, version=1, is_deleted=False,
             ))
         elif payment.method == "debt" and client:
             tx_id = uuid4()
+            transaction_local_id = str(tx_id)
             db.add(FinancialTransaction(
                 id=tx_id, store_id=ctx.store_id, client_id=client.id,
                 amount=payment.amount, currency=currency, kind="debt",
-                idempotency_key=f"pos:{sale_id}:debt",
+                idempotency_key=f"pos:{sale_id}:debt", legacy_tx_id=transaction_local_id,
                 created_by=ctx.user_id, note=f"POS nasiya · {receipt_no}",
+            ))
+            transaction_payload = {
+                "client_local_id": client.legacy_id,
+                "amount": str(payment.amount), "currency": currency, "kind": "debt",
+                "date": datetime.now().astimezone().isoformat(),
+                "note": f"POS nasiya · {receipt_no}", "status": "Faol",
+                "person_name": client.name, "person_phone": client.phone or "",
+                "is_supplier": bool(client.is_supplier), "sms_enabled": False,
+            }
+            db.add(SyncRecord(
+                store_id=ctx.store_id, entity_type="transaction", local_id=transaction_local_id,
+                payload=transaction_payload, version=1, is_deleted=False,
+            ))
+            db.add(SyncChange(
+                store_id=ctx.store_id, entity_type="transaction", local_id=transaction_local_id,
+                payload=transaction_payload, version=1, is_deleted=False,
             ))
             if client.phone and client.phone.strip():
                 db.add(SmsOutbox(
