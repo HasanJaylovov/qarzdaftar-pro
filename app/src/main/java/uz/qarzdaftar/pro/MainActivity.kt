@@ -307,6 +307,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         createTables(db)
+        if (oldVersion < 8 && newVersion >= 8) {
+            // Re-pull the tenant feed once so devices upgraded from the older
+            // balance model receive opening balances and can rebuild their ledgers.
+            db.delete("sync_metadata", "key LIKE 'pull_cursor_%'", null)
+        }
     }
 
     fun nowStr(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
@@ -707,6 +712,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         val openingUzs = opening.optDouble("UZS", 0.0).toLong()
                         val openingUsd = opening.optDouble("USD", 0.0)
                         val isNewClient = mappedLocalId.isNullOrBlank()
+                        val baselineInitialized = if (isNewClient) false else {
+                            val baseline = db.rawQuery("SELECT sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(mappedLocalId))
+                            val initialized = baseline.moveToFirst() && baseline.getInt(0) == 1
+                            baseline.close()
+                            initialized
+                        }
                         val values = ContentValues().apply {
                             put("name", payload.optString("name"))
                             put("phone", payload.optString("phone"))
@@ -715,11 +726,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             put("due_date", payload.optString("due_date"))
                             put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
                             put("created_at", nowStr())
-                            // Some web-originated client updates intentionally carry an empty
-                            // opening_balances object. Empty means "unchanged", not zero.
-                            if (isNewClient || opening.has("UZS")) put("sync_opening_bal_uzs", openingUzs)
-                            if (isNewClient || opening.has("USD")) put("sync_opening_bal_usd", openingUsd)
-                            if (isNewClient || opening.length() > 0) put("sync_balance_initialized", 1)
+                            // Empty means "unchanged" for an initialized row, but an older
+                            // upgraded row must initialize to zero if the server has no opening.
+                            if (isNewClient || !baselineInitialized || opening.has("UZS")) put("sync_opening_bal_uzs", openingUzs)
+                            if (isNewClient || !baselineInitialized || opening.has("USD")) put("sync_opening_bal_usd", openingUsd)
+                            if (isNewClient || !baselineInitialized || opening.length() > 0) put("sync_balance_initialized", 1)
                         }
                         val localId = if (isNewClient) {
                             values.put("bal_uzs", openingUzs)
