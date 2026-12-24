@@ -219,8 +219,8 @@ async def create_pairing_code(
     return PairingCodeRead(code=code, expires_at=expires_at)
 
 
-@router.post("/devices/pair", response_model=AuthResponse)
-async def pair_cashier_device(
+@router.post("/devices/redeem", response_model=AuthResponse)
+async def redeem_cashier_device(
     payload: DevicePairRequest,
     db: AsyncSession = Depends(get_db),
 ):
@@ -338,6 +338,83 @@ async def pair_cashier_device(
         user_id=cashier_user.id,
         store_id=challenge.store_id,
         role=Role.cashier.value,
+    )
+
+@router.post("/devices/pair", response_model=DeviceRead)
+async def pair_cashier_device(
+    payload: DevicePairRequest,
+    ctx: TenantContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+):
+    if ctx.role != "cashier":
+        raise HTTPException(status_code=403, detail="Only a cashier account can redeem a pairing code")
+    now = datetime.now(timezone.utc)
+    digest = hashlib.sha256(payload.code.encode("ascii")).hexdigest()
+    challenge = await db.scalar(
+        select(DevicePairingChallenge)
+        .where(
+            DevicePairingChallenge.code_hash == digest,
+            DevicePairingChallenge.used_at.is_(None),
+            DevicePairingChallenge.expires_at > now,
+        )
+        .with_for_update()
+    )
+    if challenge is None:
+        raise HTTPException(status_code=400, detail="Pairing code is invalid, expired, or already used")
+    if ctx.store_id != challenge.store_id:
+        raise HTTPException(status_code=403, detail="Pairing code belongs to a different store")
+    membership = await db.scalar(
+        select(Membership).where(
+            Membership.store_id == challenge.store_id,
+            Membership.user_id == ctx.user_id,
+            Membership.is_blocked.is_(False),
+            Membership.role == Role.cashier,
+        )
+    )
+    if membership is None:
+        raise HTTPException(status_code=403, detail="This cashier account is not authorized for that store")
+    owner_membership = await db.scalar(
+        select(Membership).where(
+            Membership.store_id == challenge.store_id,
+            Membership.user_id == challenge.owner_user_id,
+            Membership.is_blocked.is_(False),
+            Membership.role == Role.owner,
+        )
+    )
+    if owner_membership is None:
+        raise HTTPException(status_code=403, detail="The owner authorization for this pairing code is no longer valid")
+    existing = await db.scalar(
+        select(SyncDevice).where(
+            SyncDevice.store_id == challenge.store_id,
+            SyncDevice.device_id == payload.device_id,
+        )
+    )
+    if existing is not None and not existing.is_revoked and existing.user_id != ctx.user_id:
+        raise HTTPException(status_code=409, detail="This device is already linked to another user")
+    if existing is not None:
+        existing.user_id = ctx.user_id
+        existing.app_version = payload.app_version
+        existing.device_name = payload.device_name
+        existing.is_revoked = False
+        existing.last_seen_at = now
+    else:
+        existing = SyncDevice(
+            store_id=challenge.store_id, device_id=payload.device_id,
+            user_id=ctx.user_id, app_version=payload.app_version,
+            device_name=payload.device_name,
+        )
+        db.add(existing)
+    challenge.used_at = now
+    db.add(AuditLog(
+        store_id=challenge.store_id, actor_user_id=ctx.user_id,
+        action="device.pair", entity_type="sync_device",
+        entity_id=str(payload.device_id),
+        details=json.dumps({"owner_user_id": str(challenge.owner_user_id), "device_name": payload.device_name}),
+    ))
+    await db.commit()
+    return DeviceRead(
+        device_id=existing.device_id, app_version=existing.app_version,
+        device_name=existing.device_name, registered=True,
     )
 
 @router.post("/devices", response_model=DeviceRead)
