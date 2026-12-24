@@ -160,9 +160,9 @@ def _visible_to_role(role: str, change: SyncChange, permissions: str = "{}") -> 
     if role in {"owner", "manager"}:
         return True
     if role == "cashier":
-        # Cashiers must see the store's debt and payment history in the POS.
-        # Explicit view_debts/view_payments overrides above still take precedence.
-        return change.entity_type == "cash_entry" or (
+        # Customer profiles are required to attach pulled transactions to local clients.
+        # Explicit view_customers/view_debts/view_payments overrides above still apply.
+        return change.entity_type in {"client", "cash_entry"} or (
             change.entity_type == "transaction"
             and change.payload.get("kind") in {"debt", "payment"}
         )
