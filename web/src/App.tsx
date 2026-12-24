@@ -119,6 +119,10 @@ export default function App() {
     if (session) loadDashboard(session).catch((e: Error) => setError(e.message));
   }, [session?.access_token]);
 
+  useEffect(() => {
+    if (session && activeModule === "pos") loadPosSales();
+  }, [activeModule, session?.access_token]);
+
   function saveSession(value: Session) {
     sessionStorage.setItem("qarzfy-session", JSON.stringify(value));
     setSession(value); setStoreChoices([]); setPendingCredentials(null); setError("");
