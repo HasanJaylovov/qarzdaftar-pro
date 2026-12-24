@@ -236,6 +236,16 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         """.trimIndent())
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_state_created ON sync_outbox(state, created_at)")
 
+        // Server-side sync IDs must be unique across all cashier phones, not local SQLite row IDs.
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_local_identity (
+                entity_type TEXT NOT NULL,
+                local_row_id TEXT NOT NULL,
+                sync_local_id TEXT NOT NULL UNIQUE,
+                PRIMARY KEY (entity_type, local_row_id)
+            )
+        """.trimIndent())
+
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS sync_entity_map (
                 entity_type TEXT NOT NULL,
@@ -274,8 +284,36 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
 
+    private fun getOrCreateSyncLocalId(db: SQLiteDatabase, entityType: String, localRowId: String): String {
+        val cursor = db.rawQuery(
+            "SELECT sync_local_id FROM sync_local_identity WHERE entity_type = ? AND local_row_id = ? LIMIT 1",
+            arrayOf(entityType, localRowId)
+        )
+        val existing = if (cursor.moveToFirst()) cursor.getString(0) else null
+        cursor.close()
+        if (!existing.isNullOrBlank()) return existing
+
+        val generated = "qf-" + UUID.randomUUID().toString()
+        val values = ContentValues().apply {
+            put("entity_type", entityType)
+            put("local_row_id", localRowId)
+            put("sync_local_id", generated)
+        }
+        db.insertOrThrow("sync_local_identity", null, values)
+        return generated
+    }
+
     private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
         if (localId.isBlank()) return
+        // A numeric SQLite ID such as "1" is only unique inside one phone. Give each
+        // local record a persistent UUID identity before it reaches the shared store feed.
+        val syncLocalId = getOrCreateSyncLocalId(db, entityType, localId)
+        if (entityType == "transaction" && payload.has("client_local_id")) {
+            val localClientId = payload.optString("client_local_id")
+            if (localClientId.isNotBlank()) {
+                payload.put("client_local_id", getOrCreateSyncLocalId(db, "client", localClientId))
+            }
+        }
         if (entityType == "cash_entry" && !payload.has("register_id")) {
             val selectedRegister = ctx.getSharedPreferences("qarzfy_v25_cash_register", Context.MODE_PRIVATE)
                 .getString("selected_register_id", null)
@@ -286,7 +324,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
             val pending = db.rawQuery(
                 "SELECT operation_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? AND operation_type = 'upsert' AND state = 'pending' ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC LIMIT 1",
-                arrayOf(entityType, localId)
+                arrayOf(entityType, syncLocalId)
             )
             val pendingId = if (pending.moveToFirst()) pending.getString(0) else null
             pending.close()
@@ -299,7 +337,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
         val versionCursor = db.rawQuery(
             "SELECT server_version FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ?",
-            arrayOf(entityType, localId)
+            arrayOf(entityType, syncLocalId)
         )
         val expectedVersion = if (versionCursor.moveToFirst()) versionCursor.getInt(0) else 0
         versionCursor.close()
@@ -307,7 +345,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val values = ContentValues().apply {
             put("operation_id", UUID.randomUUID().toString())
             put("entity_type", entityType)
-            put("entity_local_id", localId)
+            put("entity_local_id", syncLocalId)
             put("operation_type", action)
             put("expected_version", expectedVersion)
             put("payload_json", payload.toString())
