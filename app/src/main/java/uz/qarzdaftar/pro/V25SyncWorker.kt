@@ -58,6 +58,13 @@ class V25SyncWorker(
             val changes = pull.optJSONArray("changes") ?: JSONArray()
             database.applyRemoteSyncChanges(changes)
             database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
+            if (changes.length() > 0) {
+                // Persist a cross-instance signal; MainActivity observes it and redraws
+                // the visible ledger/balance after this worker commits the incoming feed.
+                preferences.edit()
+                    .putLong("last_pull_applied_$cursorScope", System.currentTimeMillis())
+                    .apply()
+            }
 
             // Non-critical local maintenance runs only after incoming changes are safely applied.
             try {
