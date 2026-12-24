@@ -81,7 +81,8 @@ class V25SyncWorker(
                         "accepted", "already_applied" -> {
                             database.acknowledgeSyncOperation(
                                 operationId, operation.entityType, operation.localId,
-                                result.optInt("version", operation.expectedVersion + 1)
+                                result.optInt("version", operation.expectedVersion + 1),
+                                operation.payloadJson
                             )
                             handled.add(operationId)
                         }
