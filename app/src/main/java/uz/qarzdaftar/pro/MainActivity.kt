@@ -247,6 +247,39 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             )
         """.trimIndent())
 
+        // Upgrade an earlier V25 preview schema that used a globally unique sync_local_id.
+        var rebuildSyncIdentity = false
+        val identityIndexes = db.rawQuery("PRAGMA index_list(sync_local_identity)", null)
+        while (identityIndexes.moveToNext()) {
+            if (identityIndexes.getInt(identityIndexes.getColumnIndexOrThrow("unique")) != 1) continue
+            val indexName = identityIndexes.getString(identityIndexes.getColumnIndexOrThrow("name"))
+            val indexInfo = db.rawQuery("PRAGMA index_info('$indexName')", null)
+            val columns = mutableListOf<String>()
+            while (indexInfo.moveToNext()) {
+                columns.add(indexInfo.getString(indexInfo.getColumnIndexOrThrow("name")))
+            }
+            indexInfo.close()
+            if (columns == listOf("sync_local_id")) rebuildSyncIdentity = true
+        }
+        identityIndexes.close()
+        if (rebuildSyncIdentity) {
+            db.execSQL("ALTER TABLE sync_local_identity RENAME TO sync_local_identity_legacy")
+            db.execSQL("""
+                CREATE TABLE sync_local_identity (
+                    entity_type TEXT NOT NULL,
+                    local_row_id TEXT NOT NULL,
+                    sync_local_id TEXT NOT NULL,
+                    PRIMARY KEY (entity_type, local_row_id),
+                    UNIQUE (entity_type, sync_local_id)
+                )
+            """.trimIndent())
+            db.execSQL("""
+                INSERT OR IGNORE INTO sync_local_identity (entity_type, local_row_id, sync_local_id)
+                SELECT entity_type, local_row_id, sync_local_id FROM sync_local_identity_legacy
+            """.trimIndent())
+            db.execSQL("DROP TABLE sync_local_identity_legacy")
+        }
+
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS sync_entity_map (
                 entity_type TEXT NOT NULL,
