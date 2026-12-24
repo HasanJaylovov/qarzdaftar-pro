@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, AuthResult, CashRegister, CashSummary, Client, money, StoreChoice, Summary } from "./api";
+import { api, AuthResult, CashEntry, CashRegister, CashSummary, Client, ClientTransaction, currencyMoney, money, Product, Member, MemberPermissions, SmsOutboxItem, StoreChoice, Summary } from "./api";
 
 type Session = AuthResult;
 type AuthMode = "login" | "register";
@@ -20,37 +20,87 @@ export default function App() {
   const [storeChoices, setStoreChoices] = useState<StoreChoice[]>([]);
   const [pendingCredentials, setPendingCredentials] = useState<{phone:string;password:string}|null>(null);
   const [clients, setClients] = useState<Client[]>([]);
+  const [archivedClients, setArchivedClients] = useState<Client[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [selectedClient, setSelectedClient] = useState<string | null>(null);
+  const [clientHistory, setClientHistory] = useState<ClientTransaction[]>([]);
   const [summary, setSummary] = useState<Summary | null>(null);
   const [cash, setCash] = useState<CashSummary | null>(null);
   const [cashRegisters, setCashRegisters] = useState<CashRegister[]>([]);
+  const [smsOutbox, setSmsOutbox] = useState<SmsOutboxItem[]>([]);
+  const [smsGatewayActive, setSmsGatewayActive] = useState<boolean | null>(null);
   const [selectedRegisterId, setSelectedRegisterId] = useState("");
   const [newRegisterName, setNewRegisterName] = useState("");
+  const [cashEntries, setCashEntries] = useState<CashEntry[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [memberName, setMemberName] = useState("");
+  const [memberPhone, setMemberPhone] = useState("");
+  const [memberPassword, setMemberPassword] = useState("");
+  const [memberRole, setMemberRole] = useState("cashier");
+  const [selectedMemberId, setSelectedMemberId] = useState("");
+  const [memberPermissions, setMemberPermissions] = useState<MemberPermissions>({});
+  const permissionOptions = [
+    ["view_customers","Mijozlarni ko‘rish"],["add_customer","Mijoz qo‘shish"],["create_debt","Qarz yozish"],
+    ["view_debts","Qarzlarni ko‘rish"],["accept_payment","To‘lov qabul qilish"],["view_payments","To‘lovlarni ko‘rish"],
+    ["cash_operations","Kassa amaliyotlari"],["view_reports","Hisobotlarni ko‘rish"],["view_products","Omborni ko‘rish"],
+    ["manage_products","Mahsulotlarni boshqarish"],["view_employees","Xodimlarni ko‘rish"],["manage_employees","Xodimlarni boshqarish"]
+  ] as const;
+  const [productName, setProductName] = useState("");
+  const [productSku, setProductSku] = useState("");
+  const [productUnit, setProductUnit] = useState("dona");
+  const [productQuantity, setProductQuantity] = useState("0");
+  const [productPrice, setProductPrice] = useState("0");
+  const [stockDelta, setStockDelta] = useState<Record<string, string>>({});
+  const [stockReason, setStockReason] = useState<Record<string, string>>({});
   const [clientName, setClientName] = useState("");
   const [clientPhone, setClientPhone] = useState("");
+  const [clientNote, setClientNote] = useState("");
   const [cashAmount, setCashAmount] = useState("");
+  const [cashCurrency, setCashCurrency] = useState<"UZS"|"USD">("UZS");
+  const [cashNote, setCashNote] = useState("");
   const [cashDirection, setCashDirection] = useState<"in"|"out">("in");
   const [cashCategory, setCashCategory] = useState("Savdo");
   const [transactionClient, setTransactionClient] = useState("");
   const [transactionAmount, setTransactionAmount] = useState("");
+  const [transactionCurrency, setTransactionCurrency] = useState<"UZS"|"USD">("UZS");
+  const [transactionNote, setTransactionNote] = useState("");
   const [transactionKind, setTransactionKind] = useState<"debt"|"payment">("payment");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   async function loadDashboard(current: Session) {
-    const [c, registers] = await Promise.all([
+    const [c, entries, inventory, team, registers] = await Promise.all([
       api.clients(current.access_token),
-      canUseCash(current.role) ? api.cashRegisters(current.access_token) : Promise.resolve([]),
+      canUseCash(current.role) ? api.cashEntries(current.access_token).catch(()=>[]) : Promise.resolve([]),
+      canManage(current.role) ? api.products(current.access_token).catch(()=>[]) : Promise.resolve([]),
+      canManage(current.role) ? api.members(current.access_token).catch(()=>[]) : Promise.resolve([]),
+      canUseCash(current.role) ? api.cashRegisters(current.access_token).catch(()=>[]) : Promise.resolve([]),
     ]);
     const activeRegisters = registers.filter(r => r.is_active);
     const chosen = activeRegisters.some(r => r.id === selectedRegisterId)
       ? selectedRegisterId
       : (activeRegisters.find(r => r.is_default)?.id || activeRegisters[0]?.id || "");
-    setClients(c);
-    setCashRegisters(registers);
-    setSelectedRegisterId(chosen);
-    setCash(canUseCash(current.role) && chosen ? await api.cash(current.access_token, chosen) : null);
-    if (canManage(current.role)) setSummary(await api.summary(current.access_token));
+    const k = canUseCash(current.role) && chosen
+      ? await api.cash(current.access_token, chosen).catch(()=>null)
+      : null;
+    setClients(c); setCash(k); setCashEntries(entries); setProducts(inventory); setMembers(team);
+    setCashRegisters(registers); setSelectedRegisterId(chosen);
+    if (current.role === "owner") {
+      const [outboxResult, gatewayResult] = await Promise.allSettled([
+        api.smsOutbox(current.access_token), api.smsGatewayStatus(current.access_token)
+      ]);
+      setSmsOutbox(outboxResult.status === "fulfilled" ? outboxResult.value : []);
+      setSmsGatewayActive(gatewayResult.status === "fulfilled" ? gatewayResult.value.active : false);
+    } else {
+      setSmsOutbox([]); setSmsGatewayActive(null);
+    }
+    if (canManage(current.role)) {
+      try { setArchivedClients(await api.archivedClients(current.access_token)); }
+      catch { setArchivedClients([]); }
+    }
+    if (canManage(current.role)) setSummary(await api.summary(current.access_token).catch(()=>null));
     else setSummary(null);
     if (!transactionClient && c.length) setTransactionClient(c[0].id);
   }
@@ -93,8 +143,38 @@ export default function App() {
     event.preventDefault(); if (!session) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await api.createClient(session.access_token, { name: clientName, phone: clientPhone || undefined });
-      setClientName(""); setClientPhone(""); await loadDashboard(session); setNotice("Mijoz saqlandi.");
+      await api.createClient(session.access_token, { name: clientName, phone: clientPhone || undefined, note: clientNote || undefined });
+      setClientName(""); setClientPhone(""); setClientNote(""); await loadDashboard(session); setNotice("Mijoz saqlandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleClientHistory(clientId: string) {
+    if (!session) return;
+    if (selectedClient === clientId) { setSelectedClient(null); setClientHistory([]); return; }
+    setBusy(true); setError("");
+    try { setClientHistory(await api.clientTransactions(session.access_token, clientId)); setSelectedClient(clientId); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function archiveClient(client: Client) {
+    if (!session || !window.confirm(`"${client.name}" mijozini arxivga o'tkazasizmi? Qarz va to'lov tarixi saqlanadi.`)) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.archiveClient(session.access_token, client.id);
+      setSelectedClient(null); setClientHistory([]);
+      await loadDashboard(session); setNotice("Mijoz arxivga o'tkazildi. Moliyaviy tarixi saqlandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function restoreClient(client: Client) {
+    if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.restoreClient(session.access_token, client.id);
+      await loadDashboard(session); setNotice("Mijoz qayta tiklandi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -103,24 +183,46 @@ export default function App() {
     event.preventDefault(); if (!session) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await api.addCash(session.access_token, { amount: Number(cashAmount), register_id: selectedRegisterId || undefined, direction: cashDirection, category: cashCategory });
+      await api.addCash(session.access_token, { amount: Number(cashAmount), register_id: selectedRegisterId || undefined, currency: cashCurrency, direction: cashDirection, category: cashCategory, note: cashNote || undefined });
       setCashAmount(""); setCashCategory("Savdo"); await loadDashboard(session); setNotice("Kassa amaliyoti saqlandi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
 
   async function addCashRegister(event: FormEvent) {
-    event.preventDefault(); if (!session || !newRegisterName.trim()) return;
+    event.preventDefault(); if (!session || session.role !== "owner" || !newRegisterName.trim()) return;
     setBusy(true); setError(""); setNotice("");
-    try { const created = await api.createCashRegister(session.access_token, { name: newRegisterName.trim() }); setNewRegisterName(""); await loadDashboard(session); setSelectedRegisterId(created.id); setCash(await api.cash(session.access_token, created.id)); setNotice("Yangi kassa qo‘shildi."); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try {
+      const created = await api.createCashRegister(session.access_token, { name: newRegisterName.trim() });
+      setNewRegisterName("");
+      await loadDashboard(session);
+      setSelectedRegisterId(created.id);
+      setCash(await api.cash(session.access_token, created.id));
+      setNotice("Yangi kassa qo‘shildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
 
   async function toggleCashRegister(register: CashRegister) {
-    if (!session || register.is_default) return;
+    if (!session || session.role !== "owner" || register.is_default) return;
     setBusy(true); setError(""); setNotice("");
-    try { await api.updateCashRegister(session.access_token, register.id, { is_active: !register.is_active }); await loadDashboard(session); setNotice(register.is_active ? "Kassa vaqtincha yopildi." : "Kassa qayta faollashtirildi."); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try {
+      await api.updateCashRegister(session.access_token, register.id, { is_active: !register.is_active });
+      await loadDashboard(session);
+      setNotice(register.is_active ? "Kassa vaqtincha yopildi." : "Kassa qayta faollashtirildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function retrySms(id: string) {
+    if (!session || session.role !== "owner") return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.retrySms(session.access_token, id);
+      await loadDashboard(session);
+      setNotice("SMS qayta yuborish navbatiga qo‘shildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
 
   async function addTransaction(event: FormEvent) {
@@ -128,15 +230,93 @@ export default function App() {
     setBusy(true); setError(""); setNotice("");
     try {
       await api.addTransaction(session.access_token, {
-        client_id: transactionClient, amount: Number(transactionAmount), kind: transactionKind,
+        client_id: transactionClient, amount: Number(transactionAmount), currency: transactionCurrency, kind: transactionKind, note: transactionNote || undefined,
       });
-      setTransactionAmount(""); await loadDashboard(session); setNotice(transactionKind === "debt" ? "Qarz yozildi." : "To‘lov qabul qilindi.");
+      setTransactionAmount(""); setTransactionNote(""); await loadDashboard(session); setNotice(transactionKind === "debt" ? "Qarz yozildi." : "To‘lov qabul qilindi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function addProduct(event: FormEvent) {
+    event.preventDefault(); if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.createProduct(session.access_token, { name: productName, sku: productSku || undefined, unit: productUnit, quantity: Number(productQuantity), sale_price: Number(productPrice) });
+      setProductName(""); setProductSku(""); setProductQuantity("0"); setProductPrice("0");
+      await loadDashboard(session); setNotice("Mahsulot omborga qo‘shildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  // Inventory adjustments are audited by the API; this UI requires a reason for every stock change.
+  async function adjustProduct(product: Product) {
+    if (!session) return;
+    const delta = Number(stockDelta[product.id] || 0);
+    const reason = (stockReason[product.id] || "").trim();
+    if (!delta || !reason) { setError("Ombor miqdorini o‘zgartirish uchun miqdor va sabab kiriting."); return; }
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.adjustStock(session.access_token, product.id, { delta, reason });
+      setStockDelta(v=>({...v,[product.id]:""})); setStockReason(v=>({...v,[product.id]:""}));
+      await loadDashboard(session); setNotice("Ombor qoldig‘i yangilandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function addMember(event: FormEvent) {
+    event.preventDefault(); if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.createMember(session.access_token, { phone: memberPhone, full_name: memberName, password: memberPassword, role: memberRole, permissions: memberPermissions });
+      setMemberName(""); setMemberPhone(""); setMemberPassword(""); setMemberPermissions({});
+      await loadDashboard(session); setNotice("Xodim hisobi yaratildi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function toggleMemberBlock(member: Member) {
+    if (!session) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.setMemberBlocked(session.access_token, member.id, !member.is_blocked);
+      await loadDashboard(session); setNotice(member.is_blocked ? "Xodim qayta faollashtirildi." : "Xodim bloklandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  function selectMemberForPermissions(member: Member) {
+    setSelectedMemberId(member.id);
+    try { setMemberPermissions(JSON.parse(member.permissions || "{}") as MemberPermissions); }
+    catch { setMemberPermissions({}); }
+  }
+
+  async function saveMemberPermissions() {
+    if (!session || !selectedMemberId) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.updateMemberPermissions(session.access_token, selectedMemberId, memberPermissions);
+      await loadDashboard(session); setNotice("Xodim ruxsatlari yangilandi.");
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function reverseTransaction(tx: ClientTransaction) {
+    if (!session) return;
+    if (tx.note?.startsWith("Bekor qilish:")) { setError("Bekor qilish yozuvini yana bekor qilib bo‘lmaydi."); return; }
+    if (clientHistory.some(item=>item.note === "Bekor qilish: " + tx.id)) { setError("Bu operatsiya avval bekor qilingan."); return; }
+    const label = tx.kind === "debt" ? "qarz" : "to‘lov";
+    if (!window.confirm(`Ushbu ${label} yozuvini bekor qilasizmi? Asl yozuv saqlanadi va qarama-qarshi yozuv qo‘shiladi.`)) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await api.reverseTransaction(session.access_token, tx.id);
+      if (selectedClient) setClientHistory(await api.clientTransactions(session.access_token, selectedClient));
+      await loadDashboard(session); setNotice("Operatsiya bekor qilindi. Asl yozuv tarixda saqlandi.");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
 
   function logout() {
-    sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null); setCashRegisters([]); setSelectedRegisterId("");
+    sessionStorage.removeItem("qarzfy-session"); setSession(null); setClients([]); setSummary(null); setCash(null); setCashRegisters([]); setSelectedRegisterId(""); setSmsOutbox([]); setSmsGatewayActive(null);
   }
 
   if (!session) return <main className="auth-shell">
@@ -165,11 +345,19 @@ export default function App() {
       {canManage(session.role) && <><Metric label="Mijozlar" value={String(summary?.clients_count ?? "—")} detail="Jami mijozlar" /><Metric label="Jami qarz" value={money(summary?.total_debt ?? 0)} detail="Ledger bo‘yicha" /><Metric label="To‘langan" value={money(summary?.total_payments ?? 0)} detail="Qabul qilingan to‘lovlar" /><Metric label="Qoldiq qarz" value={money(summary?.outstanding_balance ?? 0)} detail="Qarz minus to‘lov" /></>}
       {canUseCash(session.role) && <Metric label="Kassa qoldig‘i" value={money(cash?.balance ?? 0)} detail="Kirim minus chiqim" />}
     </section>
+    {canManage(session.role) && (summary?.currency_totals.length ?? 0) > 0 && <section className="currency-summary"><strong>Valyutalar bo‘yicha umumiy hisob</strong><div>{summary!.currency_totals.map(t=><span key={t.currency}>{t.currency}: qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · to‘lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>)}</div></section>}
     <section className="content-grid">
       <div className="panel">
         <div className="panel-heading"><div><p className="eyebrow">MIJOZLAR</p><h2>Mijozlar ro‘yxati</h2></div><span className="count">{clients.length}</span></div>
-        {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
-        <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-row" key={client.id}><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small></div></div>)}</div>
+        {canManage(session.role) && <form className="inline-form" onSubmit={addClient}><input required value={clientName} onChange={e=>setClientName(e.target.value)} placeholder="Mijoz ismi" /><input value={clientPhone} onChange={e=>setClientPhone(e.target.value)} placeholder="Telefon (ixtiyoriy)" /><input value={clientNote} onChange={e=>setClientNote(e.target.value)} placeholder="Izoh (ixtiyoriy)" /><button className="primary" disabled={busy}>Qo‘shish</button></form>}
+        <div className="client-list">{clients.length === 0 ? <p className="empty">Hozircha mijozlar mavjud emas.</p> : clients.map(client=><div className="client-entry" key={client.id}>
+          <div className="client-row"><div className="avatar">{client.name.slice(0,1).toUpperCase()}</div><div className="client-main"><strong>{client.name}</strong><small>{client.phone || "Telefon kiritilmagan"}</small><div className="client-balances">{client.currency_totals.length ? client.currency_totals.map(t=><span key={t.currency}>{t.currency} · Qarz <b>{currencyMoney(t.total_debt,t.currency)}</b> · To'lov <b>{currencyMoney(t.total_payments,t.currency)}</b> · Qoldiq <b>{currencyMoney(t.outstanding_balance,t.currency)}</b></span>) : <span>Hozircha qarz yoki to'lov yo'q.</span>}</div></div></div>
+          <div className="client-actions"><button className="mini-button" onClick={()=>toggleClientHistory(client.id)}>{selectedClient===client.id?"Tarixni yopish":"Tarix"}</button>{canManage(session.role) && <button className="mini-button danger" disabled={busy} onClick={()=>archiveClient(client)}>Arxivlash</button>}</div>
+          {selectedClient===client.id && <div className="history-list">{clientHistory.length===0?<p className="empty">Operatsiyalar topilmadi.</p>:clientHistory.map(tx=><div className="history-row" key={tx.id}><span>{new Date(tx.created_at).toLocaleString("uz-UZ")}<small>{tx.note || ""}</small></span><b className={tx.note?.startsWith("Bekor qilish:")?"muted":tx.kind==="debt"?"debt":"payment"}>{tx.note?.startsWith("Bekor qilish:")?"Bekor qilish · ":tx.kind==="debt"?"Qarz +":"To‘lov −"} {currencyMoney(tx.amount,tx.currency)}</b>{canManage(session.role) && !tx.note?.startsWith("Bekor qilish:") && (clientHistory.some(item=>item.note === "Bekor qilish: " + tx.id) ? <small className="muted">Bekor qilingan</small> : <button className="mini-button danger" disabled={busy} onClick={()=>reverseTransaction(tx)}>Bekor qilish</button>)}</div>)}</div>}
+        </div>)}</div>
+        {canManage(session.role) && <div className="archive-panel"><button className="archive-toggle" onClick={()=>setShowArchived(!showArchived)}>🗃 O'chirilgan mijozlar ({archivedClients.length}) {showArchived?"▲":"▼"}</button>
+          {showArchived && <div className="archive-list">{archivedClients.length===0?<p className="empty">Arxiv bo'sh.</p>:archivedClients.map(client=><div className="archive-row" key={client.id}><div><strong>{client.name}</strong><small>Qoldiq: {client.currency_totals.map(t=>currencyMoney(t.outstanding_balance,t.currency)).join(" / ") || "0 so‘m"}</small></div><button className="mini-button" disabled={busy} onClick={()=>restoreClient(client)}>Tiklash</button></div>)}</div>}
+        </div>}
       </div>
       <div className="side-stack">
         {canTakePayments(session.role) && <div className="panel"><p className="eyebrow">QARZ DAFTARI</p><h2>Qarz / to‘lov yozish</h2>
@@ -180,19 +368,72 @@ export default function App() {
             <button className="primary" disabled={busy || !clients.length}>Saqlash</button>
           </form>
         </div>}
-        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSALAR</p><h2>Kassalarni boshqarish</h2>
-          <label>Faol kassa<select value={selectedRegisterId} onChange={async e=>{ const id=e.target.value; setSelectedRegisterId(id); if(session && id) setCash(await api.cash(session.access_token,id)); }}><option value="">Kassani tanlang</option>{cashRegisters.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name}{r.is_default?" · Asosiy":""}</option>)}</select></label>
-          {session.role === "owner" && <form className="inline-form" onSubmit={addCashRegister}><input required minLength={2} value={newRegisterName} onChange={e=>setNewRegisterName(e.target.value)} placeholder="Yangi kassa nomi" /><button className="primary" disabled={busy}>Kassa qo‘shish</button></form>}
-          <div className="history-list">{cashRegisters.map(r=><div className="history-row" key={r.id}><span>{r.name}{r.is_default?" · Asosiy":""}{!r.is_active?" · Faol emas":""}</span>{session.role==="owner" && !r.is_default && <button className="mini-button" disabled={busy} onClick={()=>toggleCashRegister(r)}>{r.is_active?"Yopish":"Faollashtirish"}</button>}</div>)}</div>
-        </div>}
-        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSA AMALIYOTI</p><h2>Kirim / chiqim</h2>
+        {canUseCash(session.role) && <div className="panel"><p className="eyebrow">KASSA</p><h2>Kirim / chiqim</h2>
+          <label>Faol kassa<select value={selectedRegisterId} onChange={async e=>{ const id=e.target.value; setSelectedRegisterId(id); if(session && id) setCash(await api.cash(session.access_token,id)); }}>
+            <option value="">Kassani tanlang</option>{cashRegisters.filter(r=>r.is_active).map(r=><option key={r.id} value={r.id}>{r.name}{r.is_default?" · Asosiy":""}</option>)}
+          </select></label>
+          {session.role === "owner" && <form className="inline-form" onSubmit={addCashRegister}>
+            <input required minLength={2} value={newRegisterName} onChange={e=>setNewRegisterName(e.target.value)} placeholder="Yangi kassa nomi" />
+            <button className="primary" disabled={busy}>Kassa qo‘shish</button>
+          </form>}
+          <div className="history-list">{cashRegisters.map(r=><div className="history-row" key={r.id}>
+            <span>{r.name}{r.is_default?" · Asosiy":""}{!r.is_active?" · Faol emas":""}</span>
+            {session.role==="owner" && !r.is_default && <button className="mini-button" disabled={busy} onClick={()=>toggleCashRegister(r)}>{r.is_active?"Yopish":"Faollashtirish"}</button>}
+          </div>)}</div>
           <form className="stack" onSubmit={addCash}>
             <div className="segmented"><button type="button" className={cashDirection==="in"?"selected":""} onClick={()=>setCashDirection("in")}>Kirim</button><button type="button" className={cashDirection==="out"?"selected":""} onClick={()=>setCashDirection("out")}>Chiqim</button></div>
             <label>Miqdor<input required type="number" min="0.01" step="0.01" value={cashAmount} onChange={e=>setCashAmount(e.target.value)} placeholder="100000" /></label>
             <label>Izoh / kategoriya<input required value={cashCategory} onChange={e=>setCashCategory(e.target.value)} /></label>
             <button className="primary" disabled={busy}>Amaliyotni saqlash</button>
           </form>
+          {(cash?.currency_totals ?? []).map(t=><div className="cash-line" key={t.currency}><span>{t.currency} qoldiq</span><strong>{currencyMoney(t.balance,t.currency)}</strong></div>)}
           <div className="cash-line"><span>Jami kirim</span><strong>{money(cash?.total_in ?? 0)}</strong></div><div className="cash-line"><span>Jami chiqim</span><strong>{money(cash?.total_out ?? 0)}</strong></div>
+        </div>}
+        {canUseCash(session.role) && <div className="panel">
+          <p className="eyebrow">KASSA JURNALI</p><h2>Oxirgi kirim-chiqimlar</h2>
+          <div className="history-list">{cashEntries.length===0?<p className="empty">Kassa yozuvlari mavjud emas.</p>:cashEntries.slice(0,12).map(entry=><div className="history-row" key={entry.id}><span>{entry.category} · {entry.currency}</span><b className={entry.direction==="in"?"payment":"debt"}>{entry.direction==="in"?"+":"−"} {currencyMoney(entry.amount,entry.currency)}</b></div>)}</div>
+        </div>}
+        {session.role === "owner" && <div className="panel">
+          <p className="eyebrow">SMS NAZORATI</p><h2>Asosiy telefon va SMS navbati</h2>
+          <div className="cash-line"><span>Asosiy telefon</span><strong>{smsGatewayActive === null ? "Tekshirilmoqda" : smsGatewayActive ? "Ulangan" : "Ulanmagan"}</strong></div>
+          <div className="cash-line"><span>Navbatdagi / jarayondagi</span><strong>{smsOutbox.filter(x=>x.status==="queued" || x.status==="processing").length}</strong></div>
+          <div className="cash-line"><span>Yuborilgan</span><strong>{smsOutbox.filter(x=>x.status==="sent").length}</strong></div>
+          <div className="history-list">{smsOutbox.length === 0 ? <p className="empty">SMS tarixi hozircha bo‘sh.</p> : smsOutbox.slice(0,12).map(item=><div className="history-row" key={item.id}>
+            <div><strong>{item.phone} · {item.status==="sent"?"Yuborildi":item.status==="failed"?"Xatolik":item.status==="processing"?"Jarayonda":"Navbatda"}</strong><small>{item.message}</small>{item.last_error && <small className="error">{item.last_error}</small>}</div>
+            {(item.status==="failed" || (item.status==="processing" && item.locked_at !== null && Date.now() - Date.parse(item.locked_at) > 5 * 60 * 1000)) && <button className="mini-button" disabled={busy} onClick={()=>retrySms(item.id)}>Qayta yuborish</button>}
+          </div>)}</div>
+          <button className="ghost" disabled={busy} onClick={()=>loadDashboard(session)}>SMS holatini yangilash</button>
+        </div>}
+        {canManage(session.role) && <div className="panel">
+          <p className="eyebrow">JAMOA</p><h2>Xodimlar boshqaruvi</h2>
+          <form className="stack" onSubmit={addMember}>
+            <label>F.I.Sh<input required minLength={2} value={memberName} onChange={e=>setMemberName(e.target.value)} placeholder="Xodim ismi" /></label>
+            <label>Telefon<input required value={memberPhone} onChange={e=>setMemberPhone(e.target.value)} placeholder="+998..." /></label>
+            <label>Vaqtinchalik parol<input required type="password" minLength={10} value={memberPassword} onChange={e=>setMemberPassword(e.target.value)} placeholder="Kamida 10 belgi" /></label>
+            <label>Lavozim<select value={memberRole} onChange={e=>setMemberRole(e.target.value)}><option value="cashier">Kassir</option><option value="manager">Menejer</option><option value="employee">Xodim</option></select></label>
+            <p className="muted">Boshlang‘ich ruxsatlar (ixtiyoriy):</p>
+            <div className="permission-grid">{permissionOptions.map(([key,label])=><label className="permission-option" key={key}><input type="checkbox" checked={memberPermissions[key]===true} onChange={e=>setMemberPermissions(v=>({...v,[key]:e.target.checked}))} />{label}</label>)}</div>
+            <button className="primary" disabled={busy}>Xodim qo‘shish</button>
+          </form>
+          <div className="client-list">{members.length===0?<p className="empty">Xodimlar topilmadi.</p>:members.map(member=><div className="client-entry" key={member.id}>
+            <div className="client-row"><div className="client-main"><strong>{member.full_name}</strong><small>{member.phone} · {member.role} · {member.is_blocked?"Bloklangan":"Faol"}</small></div></div>
+            <div className="client-actions"><button className="mini-button" onClick={()=>selectMemberForPermissions(member)}>Ruxsatlar</button><button className="mini-button danger" disabled={busy || member.role==="owner"} onClick={()=>toggleMemberBlock(member)}>{member.is_blocked?"Faollashtirish":"Bloklash"}</button></div>
+          </div>)}</div>
+          {selectedMemberId && <div className="permission-editor"><strong>Xodim ruxsatlari</strong><div className="permission-grid">{permissionOptions.map(([key,label])=><label className="permission-option" key={key}><input type="checkbox" checked={memberPermissions[key]===true} onChange={e=>setMemberPermissions(v=>({...v,[key]:e.target.checked}))} />{label}</label>)}</div><button className="primary" disabled={busy} onClick={saveMemberPermissions}>Ruxsatlarni saqlash</button></div>}
+        </div>}
+        {canManage(session.role) && <div className="panel">
+          <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
+          <form className="stack" onSubmit={addProduct}>
+            <label>Mahsulot nomi<input required minLength={2} value={productName} onChange={e=>setProductName(e.target.value)} placeholder="Masalan: Un 1 kg" /></label>
+            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>
+            <div className="inline-form"><label>Birlik<input value={productUnit} onChange={e=>setProductUnit(e.target.value)} /></label><label>Boshlang‘ich miqdor<input type="number" min="0" step="0.001" value={productQuantity} onChange={e=>setProductQuantity(e.target.value)} /></label></div>
+            <label>Sotuv narxi<input type="number" min="0" step="0.01" value={productPrice} onChange={e=>setProductPrice(e.target.value)} /></label>
+            <button className="primary" disabled={busy}>Mahsulot qo‘shish</button>
+          </form>
+          <div className="client-list">{products.length===0?<p className="empty">Omborda mahsulot yo‘q.</p>:products.map(product=><div className="client-entry" key={product.id}>
+            <div className="client-main"><strong>{product.name}</strong><small>{product.sku || "Kod yo‘q"} · {product.sale_price} so‘m</small><div className="client-balances"><span>Qoldiq: <b>{product.quantity} {product.unit}</b></span></div></div>
+            <div className="inline-form"><input type="number" step="0.001" value={stockDelta[product.id] || ""} onChange={e=>setStockDelta(v=>({...v,[product.id]:e.target.value}))} placeholder="+/- miqdor" /><input value={stockReason[product.id] || ""} onChange={e=>setStockReason(v=>({...v,[product.id]:e.target.value}))} placeholder="O‘zgartirish sababi" /><button className="mini-button" disabled={busy} onClick={()=>adjustProduct(product)}>Yangilash</button></div>
+          </div>)}</div>
         </div>}
       </div>
     </section>

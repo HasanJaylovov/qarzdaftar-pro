@@ -3,16 +3,23 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+def qarzfyApiBaseUrl = project.findProperty("QARZFY_API_BASE_URL") ?: "https://qarzfy-v25-api-staging.onrender.com"
+
 android {
     namespace 'uz.qarzdaftar.pro'
     compileSdk 34
+
+    buildFeatures {
+        buildConfig true
+    }
 
     defaultConfig {
         applicationId "uz.qarzdaftar.pro"
         minSdk 24
         targetSdk 34
-        versionCode 240
-        versionName "24.0-RemotePythonAnywhereAdminSync"
+        versionCode 250
+        versionName "25.0-OwnerPhoneSmsGateway"
+        buildConfigField "String", "API_BASE_URL", "\"${qarzfyApiBaseUrl}\""
     }
 
     buildTypes {
@@ -36,4 +43,5 @@ dependencies {
     implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
     implementation 'androidx.biometric:biometric:1.1.0'
+    implementation 'androidx.work:work-runtime-ktx:2.9.0'
 }

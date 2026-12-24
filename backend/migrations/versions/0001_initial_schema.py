@@ -10,7 +10,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    member_role = sa.Enum("owner", "manager", "cashier", "employee", name="member_role")
+    member_role = postgresql.ENUM("owner", "manager", "cashier", "employee", name="member_role", create_type=False)
     member_role.create(op.get_bind(), checkfirst=True)
     op.create_table(
         "stores",

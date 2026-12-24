@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
-from app.models import AuditLog, Client, FinancialTransaction, Store
+from app.models import AuditLog, Client, FinancialTransaction, SmsOutbox, Store
 from app.tenancy import TenantContext, has_permission, require_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -47,6 +47,20 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
     entry_id = uuid4()
     entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, currency=currency, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
     db.add(entry)
+    if payload.kind == "debt" and client.phone and client.phone.strip():
+        sms_message = (
+            f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
+            f"{payload.amount} {currency} qarz yozildi. "
+            "Savollar bo‘lsa, do‘kon bilan bog‘laning."
+        )
+        db.add(SmsOutbox(
+            id=uuid4(),
+            store_id=ctx.store_id,
+            transaction_id=entry_id,
+            phone=client.phone.strip(),
+            message=sms_message,
+            status="queued",
+        ))
     db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action=f"transaction.{payload.kind}", entity_type="transaction", entity_id=str(entry_id), details='{"source":"api"}'))
     try:
         await db.commit()

@@ -8,7 +8,7 @@ import kotlinx.coroutines.withContext
  * Coroutine-safe facade for V25 authentication.
  * All blocking HTTP and Keystore operations run off the Android main thread.
  */
-class V25AuthRepository(context: Context) {
+class V25AuthRepository(private val context: Context) {
     private val client = V25AuthClient()
     private val sessions = V25SessionStore(context.applicationContext)
 
@@ -18,7 +18,7 @@ class V25AuthRepository(context: Context) {
         storeName: String,
         password: String
     ): V25AuthClient.Session = withContext(Dispatchers.IO) {
-        client.register(phone, fullName, storeName, password).also(sessions::save)
+        client.register(phone, fullName, storeName, password).also { sessions.save(it); V25SyncScheduler.start(context.applicationContext) }
     }
 
     suspend fun login(
@@ -29,14 +29,31 @@ class V25AuthRepository(context: Context) {
         client.login(phone, password, storeId).also { result ->
             if (result is V25AuthClient.LoginResult.Authenticated) {
                 sessions.save(result.session)
+                V25SyncScheduler.start(context.applicationContext)
             }
         }
     }
 
-    suspend fun currentSession(): V25AuthClient.Session? =
-        withContext(Dispatchers.IO) { sessions.load() }
+    suspend fun currentSession(): V25AuthClient.Session? = withContext(Dispatchers.IO) {
+        val current = sessions.load() ?: return@withContext null
+        val now = System.currentTimeMillis() / 1000L
+        if (now < current.savedAtEpochSeconds + current.expiresIn - 60L) return@withContext current
+        if (current.refreshToken.isBlank()) {
+            sessions.clear()
+            return@withContext null
+        }
+        try {
+            client.refresh(current.refreshToken).also(sessions::save)
+        } catch (error: V25AuthClient.V25ApiException) {
+            if (error.statusCode == 401 || error.statusCode == 403) {
+                sessions.clear()
+                null
+            } else throw error
+        }
+    }
 
     suspend fun signOut() = withContext(Dispatchers.IO) {
         sessions.clear()
+        V25SyncScheduler.stop(context.applicationContext)
     }
 }

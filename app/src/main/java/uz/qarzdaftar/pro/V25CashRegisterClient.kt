@@ -14,7 +14,7 @@ data class V25CashRegister(
 )
 
 class V25CashRegisterClient(
-    private val baseUrl: String = V25AuthClient.STAGING_BASE_URL
+    private val baseUrl: String = V25AuthClient.DEFAULT_BASE_URL
 ) {
     fun list(token: String): List<V25CashRegister> {
         val raw = request("/api/v1/cash-registers", token, "GET")
