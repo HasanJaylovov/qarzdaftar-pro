@@ -9,6 +9,7 @@ export type CashSummary = { total_in: string; total_out: string; balance: string
 export type CashRegister = { id: string; name: string; code: string | null; is_default: boolean; is_active: boolean };
 export type SmsOutboxItem = { id: string; phone: string; message: string; status: "queued" | "processing" | "sent" | "failed"; attempts: number; last_error: string | null; created_at: string; sent_at: string | null; locked_at: string | null };
 export type Product = { id: string; name: string; sku: string | null; unit: string; quantity: string; sale_price: string; is_active: boolean };
+export type PosSale = { id: string; receipt_no: string; total: string; currency: string; status: string; client_id: string | null; register_id: string; created_at: string; items: {id:string;product_id:string;product_name:string;sku:string|null;unit:string;quantity:string;unit_price:string;unit_cost:string;line_total:string}[]; payments: {id:string;method:string;amount:string}[] };
 export type CashEntry = { id: string; amount: string; currency: string; direction: "in" | "out"; category: string; note: string | null };
 export type Member = { id: string; user_id: string; full_name: string; phone: string; role: string; is_blocked: boolean; permissions: string };
 export type MemberPermissions = Record<string, boolean>;
@@ -39,6 +40,8 @@ export const api = {
   cash: (token: string, registerId?: string) => request<CashSummary>("/cash/summary" + (registerId ? "?register_id=" + encodeURIComponent(registerId) : ""), token),
   cashEntries: (token: string) => request<CashEntry[]>("/cash/entries", token),
   products: (token: string) => request<Product[]>("/products", token),
+  createPosSale: (token: string, payload: { items:{product_id:string;quantity:number}[]; payments:{method:"cash"|"card"|"debt";amount:number}[]; client_id?:string; register_id:string }) => request<PosSale>("/pos/sales", token, { method:"POST", headers:{"Idempotency-Key":crypto.randomUUID()}, body:JSON.stringify(payload) }),
+  posSales: (token: string) => request<PosSale[]>("/pos/sales", token),
   createProduct: (token: string, payload: { name: string; sku?: string; unit: string; quantity: number; sale_price: number }) => request<Product>("/products", token, { method: "POST", body: JSON.stringify(payload) }),
   adjustStock: (token: string, id: string, payload: { delta: number; reason: string }) => request<Product>("/products/" + id + "/adjust", token, { method: "POST", body: JSON.stringify(payload) }),
   members: (token: string) => request<Member[]>("/members", token),
