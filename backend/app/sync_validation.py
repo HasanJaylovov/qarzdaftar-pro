@@ -43,6 +43,7 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
         _optional_text(payload, "person_name_snapshot", max_length=160)
         _optional_text(payload, "person_phone_snapshot", max_length=24)
         _optional_bool(payload, "is_supplier")
+        _optional_bool(payload, "sms_enabled")
         _optional_text(payload, "date", max_length=40)
         _optional_text(payload, "occurred_at", max_length=40)
     elif entity_type == "product":
