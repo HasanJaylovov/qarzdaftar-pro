@@ -122,7 +122,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 7) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 8) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -157,6 +157,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 address TEXT DEFAULT ''
             )
         """.trimIndent())
+
+        // Server opening balance is stored independently from the live balance.
+        try { db.execSQL("ALTER TABLE clients ADD COLUMN sync_opening_bal_uzs INTEGER NOT NULL DEFAULT 0") } catch (_: Exception) {}
+        try { db.execSQL("ALTER TABLE clients ADD COLUMN sync_opening_bal_usd REAL NOT NULL DEFAULT 0") } catch (_: Exception) {}
+        try { db.execSQL("ALTER TABLE clients ADD COLUMN sync_balance_initialized INTEGER NOT NULL DEFAULT 0") } catch (_: Exception) {}
 
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS transactions (
@@ -629,6 +634,42 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         return value ?: ""
     }
 
+    private fun recalculateSyncedClientBalance(db: SQLiteDatabase, clientId: String) {
+        val c = db.rawQuery("SELECT name, is_supplier, sync_opening_bal_uzs, sync_opening_bal_usd, sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(clientId))
+        if (!c.moveToFirst()) { c.close(); return }
+        val name = c.getString(0) ?: ""
+        val supplier = c.getInt(1)
+        val openingUzs = c.getLong(2)
+        val openingUsd = c.getDouble(3)
+        val initialized = c.getInt(4) == 1
+        c.close()
+        if (!initialized) return
+        val totals = db.rawQuery("""
+            SELECT
+              COALESCE(SUM(CASE WHEN currency = 'UZS' THEN CASE WHEN kind = 'Chiqim' THEN -ABS(amount) ELSE ABS(amount) END ELSE 0 END), 0),
+              COALESCE(SUM(CASE WHEN currency = 'USD' THEN CASE WHEN kind = 'Chiqim' THEN -ABS(amount) ELSE ABS(amount) END ELSE 0 END), 0)
+            FROM transactions WHERE person_name = ? AND is_supplier = ?
+        """.trimIndent(), arrayOf(name, supplier.toString()))
+        val hasTotals = totals.moveToFirst()
+        val txUzs = if (hasTotals) totals.getLong(0) else 0L
+        val txUsd = if (hasTotals) totals.getDouble(1) else 0.0
+        totals.close()
+        db.execSQL("UPDATE clients SET bal_uzs = ?, bal_usd = ? WHERE id = ?",
+            arrayOf<Any>(openingUzs + txUzs, openingUsd + txUsd, clientId))
+    }
+
+    fun reconcileSyncedClientBalances() {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            val ids = mutableListOf<String>()
+            val c = db.rawQuery("SELECT id FROM clients WHERE sync_balance_initialized = 1", null)
+            while (c.moveToNext()) ids.add(c.getString(0))
+            c.close()
+            ids.forEach { recalculateSyncedClientBalance(db, it) }
+        }
+        onDataChangedCallback?.invoke()
+    }
+
     fun applyRemoteSyncChanges(changes: JSONArray) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
@@ -662,6 +703,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     }
                 } else when (entityType) {
                     "client" -> {
+                        val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
+                        val openingUzs = opening.optDouble("UZS", 0.0).toLong()
+                        val openingUsd = opening.optDouble("USD", 0.0)
                         val values = ContentValues().apply {
                             put("name", payload.optString("name"))
                             put("phone", payload.optString("phone"))
@@ -670,16 +714,19 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             put("due_date", payload.optString("due_date"))
                             put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
                             put("created_at", nowStr())
+                            put("sync_opening_bal_uzs", openingUzs)
+                            put("sync_opening_bal_usd", openingUsd)
+                            put("sync_balance_initialized", 1)
                         }
                         val localId = if (mappedLocalId.isNullOrBlank()) {
-                            val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
-                            if (opening.has("UZS")) values.put("bal_uzs", opening.optDouble("UZS").toLong())
-                            if (opening.has("USD")) values.put("bal_usd", opening.optDouble("USD"))
+                            values.put("bal_uzs", openingUzs)
+                            values.put("bal_usd", openingUsd)
                             db.insertOrThrow("clients", null, values).toString()
                         } else {
                             db.update("clients", values, "id = ?", arrayOf(mappedLocalId))
                             mappedLocalId
                         }
+                        recalculateSyncedClientBalance(db, localId)
                         db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
                             put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
                         }, SQLiteDatabase.CONFLICT_REPLACE)
@@ -732,18 +779,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                         put("status", payload.optString("status", "Faol"))
                                         put("is_supplier", if (payload.has("is_supplier")) if (payload.optBoolean("is_supplier")) 1 else 0 else client.getInt(2))
                                     }
-                                    val localId = db.insertOrThrow("transactions", null, values).toString()
-                                    // Rebuild the current balance from the imported opening balance plus
-                                    // each unique financial transaction. The identity check above prevents
-                                    // applying this delta twice on repeated pulls.
-                                    val signedAmount = if (localKind == "Chiqim") -amount else amount
-                                    if (currency == "USD") {
-                                        db.execSQL("UPDATE clients SET bal_usd = COALESCE(bal_usd, 0) + ? WHERE id = ?",
-                                            arrayOf<Any>(signedAmount, localClientId))
-                                    } else {
-                                        db.execSQL("UPDATE clients SET bal_uzs = COALESCE(bal_uzs, 0) + ? WHERE id = ?",
-                                            arrayOf<Any>(signedAmount.toLong(), localClientId))
-                                    }
+                                    db.insertOrThrow("transactions", null, values)
+                                    // Rebuild from opening balance + complete ledger, never a stale delta.
+                                    recalculateSyncedClientBalance(db, localClientId)
                                     db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
                                         put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
                                     }, SQLiteDatabase.CONFLICT_REPLACE)
@@ -6068,8 +6106,8 @@ class MainActivity : AppCompatActivity() {
                     val row = clientRows[r]
                     val name = row.getOrNull(1)?.trim() ?: ""
                     val phone = row.getOrNull(2)?.trim() ?: ""
-                    val balUsd = row.getOrNull(3)?.toDoubleOrNull() ?: 0.0
-                    val balUzs = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val balUsd = parseExcelNumber(row.getOrNull(3))
+                    val balUzs = parseExcelNumber(row.getOrNull(4)).toLong()
                     val dateStr = row.getOrNull(5)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
                         db.insertOrUpdatePerson(name, phone, balUzs, balUsd, false, dateStr)
@@ -6086,7 +6124,7 @@ class MainActivity : AppCompatActivity() {
                     val kind = row.getOrNull(1)?.trim() ?: "Chiqim"
                     val pName = row.getOrNull(2)?.trim() ?: ""
                     val pPhone = row.getOrNull(3)?.trim() ?: ""
-                    val amt = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val amt = parseExcelNumber(row.getOrNull(4)).toLong()
                     val cur = row.getOrNull(5)?.trim() ?: "UZS"
                     val date = row.getOrNull(6)?.trim() ?: ""
                     val rawDesc = row.getOrNull(7)?.trim() ?: ""
@@ -6114,8 +6152,8 @@ class MainActivity : AppCompatActivity() {
                     val row = supRows[r]
                     val name = row.getOrNull(1)?.trim() ?: ""
                     val phone = row.getOrNull(2)?.trim() ?: ""
-                    val balUsd = row.getOrNull(3)?.toDoubleOrNull() ?: 0.0
-                    val balUzs = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val balUsd = parseExcelNumber(row.getOrNull(3))
+                    val balUzs = parseExcelNumber(row.getOrNull(4)).toLong()
                     val dateStr = row.getOrNull(6)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
                         db.insertOrUpdatePerson(name, phone, balUzs, balUsd, true, dateStr)
@@ -6132,7 +6170,7 @@ class MainActivity : AppCompatActivity() {
                     val kind = row.getOrNull(1)?.trim() ?: "Chiqim"
                     val pName = row.getOrNull(2)?.trim() ?: ""
                     val pPhone = row.getOrNull(3)?.trim() ?: ""
-                    val amt = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val amt = parseExcelNumber(row.getOrNull(4)).toLong()
                     val cur = row.getOrNull(5)?.trim() ?: "UZS"
                     val date = row.getOrNull(6)?.trim() ?: ""
                     val desc = row.getOrNull(7)?.trim() ?: ""
@@ -6150,7 +6188,7 @@ class MainActivity : AppCompatActivity() {
                     val row = kassaRows[r]
                     val kType = row.getOrNull(1)?.trim() ?: "Kirim"
                     val kCat = row.getOrNull(2)?.trim() ?: ""
-                    val kAmt = row.getOrNull(3)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val kAmt = parseExcelNumber(row.getOrNull(3)).toLong()
                     val kCur = row.getOrNull(4)?.trim() ?: "UZS"
                     val kPay = row.getOrNull(5)?.trim() ?: "Naqd"
                     val kDate = row.getOrNull(6)?.trim() ?: ""
@@ -6907,11 +6945,20 @@ $sheetsXml  </sheets>
         return cleaned.toDoubleOrNull()?.toLong() ?: 0L
     }
 
-    private fun parseMoneyDouble(s: String?): Double {
-        if (s == null) return 0.0
-        val cleaned = s.replace("\"", "").replace(",", "").replace(" ", "").trim()
-        return cleaned.toDoubleOrNull() ?: 0.0
+    private fun parseExcelNumber(s: String?): Double {
+        if (s.isNullOrBlank()) return 0.0
+        var value = s.trim().replace("\u00A0", "").replace("\u202F", "")
+            .replace(" ", "").replace("\"", "")
+            .replace("so'm", "", true).replace("sum", "", true)
+            .replace("UZS", "", true).replace("USD", "", true)
+        if (value.contains(',') && !value.contains('.')) {
+            val tail = value.substringAfterLast(',')
+            value = if (tail.length in 1..2) value.replace(',', '.') else value.replace(",", "")
+        } else value = value.replace(",", "")
+        return value.toDoubleOrNull() ?: 0.0
     }
+
+    private fun parseMoneyDouble(s: String?): Double = parseExcelNumber(s)
 
     private fun colIndexFromCellRef(ref: String?): Int {
         if (ref.isNullOrEmpty()) return -1
