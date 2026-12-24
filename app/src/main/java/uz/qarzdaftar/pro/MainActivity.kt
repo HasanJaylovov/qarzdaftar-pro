@@ -419,7 +419,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (V25SessionStore(ctx).load() != null) V25SyncScheduler.kick(ctx)
     }
 
-    private fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
+    fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
         val c = db.rawQuery(
             """
             SELECT c.name, c.phone, c.address, c.folder, c.due_date, c.is_supplier,
@@ -6061,7 +6061,7 @@ class MainActivity : AppCompatActivity() {
         return try {
             val zis = ZipInputStream(ByteArrayInputStream(bytes))
             var entry = zis.nextEntry
-            val sheetMap = mutableMapOf<String, MutableList<List<String>>>()
+            val sheetMap = mutableMapOf<String, List<List<String>>>()
             val sharedStrings = mutableListOf<String>()
 
             val allEntries = mutableMapOf<String, ByteArray>()
