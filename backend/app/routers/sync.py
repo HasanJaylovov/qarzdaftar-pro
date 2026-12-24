@@ -360,6 +360,12 @@ async def revoke_device(
     if device is None:
         raise HTTPException(status_code=404, detail="Device not found")
     device.is_revoked = True
+    db.add(AuditLog(
+        store_id=ctx.store_id, actor_user_id=ctx.user_id,
+        action="device.revoke", entity_type="sync_device",
+        entity_id=str(device.device_id),
+        details=json.dumps({"device_user_id": str(device.user_id), "device_name": device.device_name}),
+    ))
     await db.commit()
     return None
 
