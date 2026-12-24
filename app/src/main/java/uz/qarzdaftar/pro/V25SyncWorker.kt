@@ -21,11 +21,15 @@ class V25SyncWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        var activeSession: V25AuthClient.Session? = null
+        var activeDeviceKey: String? = null
+        val preferences = applicationContext.getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
         try {
             val session = V25AuthRepository(applicationContext).currentSession()
                 ?: return@withContext Result.success()
-            val preferences = applicationContext.getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+            activeSession = session
             val deviceKey = "device_id_${session.storeId}_${session.userId}"
+            activeDeviceKey = deviceKey
             val deviceId = V25SyncClient.getOrCreateDeviceId(applicationContext, session)
             val deviceName = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).take(120)
             val client = V25SyncClient()
@@ -79,7 +83,9 @@ class V25SyncWorker(
             if (pull.optBoolean("has_more", false)) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
-                if (session.role != "owner") preferences.edit().remove("paired_$deviceKey").apply()
+                if (activeSession?.role != "owner") {
+                    activeDeviceKey?.let { key -> preferences.edit().remove("paired_$key").apply() }
+                }
                 V25SessionStore(applicationContext).clear()
                 Result.success()
             } else if (error.statusCode >= 500 || error.statusCode == 429) {
