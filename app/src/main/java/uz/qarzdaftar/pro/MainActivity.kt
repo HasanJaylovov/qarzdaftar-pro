@@ -1283,6 +1283,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val isSyncedBalance = clientCursor.getInt(4) == 1
             clientCursor.close()
 
+            // Queue the customer profile first so all transaction operations can resolve it.
+            enqueueClientSync(db, clientId)
+
             // Close the old rows on the server as well. They remain in the audit history.
             val activeTx = db.rawQuery(
                 "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND status = 'Faol'",
@@ -1394,6 +1397,13 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val db = writableDatabase
         val delTime = nowStr()
         inDatabaseTransaction(db) {
+            val clientForSync = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(tx.personName, if (tx.isSupplier) "1" else "0")
+            )
+            if (clientForSync.moveToFirst()) enqueueClientSync(db, clientForSync.getLong(0))
+            clientForSync.close()
+
             val newStatus = "O'chirildi ($delTime)"
             db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
             if (tx.txId.isNotBlank()) enqueueTransactionSync(db, tx.txId, smsEnabled = false)
@@ -4277,19 +4287,19 @@ class MainActivity : AppCompatActivity() {
                     if (curUzsAbs > 0L || curUsdAbs > 0L) {
                         val repAmt = if (curUzsAbs > 0L) curUzsAbs else curUsdAbs
                         val repCur = if (curUzsAbs > 0L) "UZS" else "USD"
-                        // Avval balansni 0 qilib tarixni butunlay tozalaymiz
+                        // Qarzlar kompensatsion yozuv bilan yopiladi; tarix saqlanadi.
                         db.wipePersonHistoryCompletely(client.name, isSupplier)
                         triggerBackgroundSmsAndVoiceCall(client.name, client.phone, repAmt, "ToliqYopildi", "Barcha qarzlar yopildi va tozalandi", "", isSupplier, repCur)
                     } else {
                         db.wipePersonHistoryCompletely(client.name, isSupplier)
                     }
-                    Toast.makeText(this, "✅ ${client.name} tarixi to'liq tozalandi (0 UZS)!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "✅ ${client.name} qarzlari yopildi; moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                     dialog.dismiss()
                     renderMainWorkspace()
                     val freshClient = db.getPersonByName(client.name, isSupplier)
                     if (freshClient != null) showPersonFullHistoryAndActionSheet(freshClient, isSupplier)
                 }
-                .setNeutralButton("❌ Ro'yxatdan butunlay o'chirish") { _, _ ->
+                .setNeutralButton("📦 Arxivga o'tkazish") { _, _ ->
                     AlertDialog.Builder(this)
                         .setTitle("⚠️ Arxivga o'tkazish")
                         .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
