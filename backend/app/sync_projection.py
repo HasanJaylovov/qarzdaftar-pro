@@ -89,7 +89,7 @@ async def project_sync_operation(
         db.add(transaction)
         await db.flush()
         phone = (payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone or "").strip()
-        if transaction.kind == "debt" and phone:
+        if transaction.kind == "debt" and phone and payload.get("sms_enabled", True) is not False:
             store = await db.scalar(select(Store).where(Store.id == store_id))
             db.add(SmsOutbox(
                 id=uuid4(),
