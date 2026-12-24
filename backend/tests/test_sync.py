@@ -59,13 +59,19 @@ def test_sync_operation_rejects_oversized_payload():
 
 
 
-def test_cashier_pull_hides_debt_transactions():
+def test_cashier_pull_includes_debt_and_payment_transactions():
     debt = SimpleNamespace(entity_type="transaction", payload={"kind": "debt"})
     payment = SimpleNamespace(entity_type="transaction", payload={"kind": "payment"})
     cash = SimpleNamespace(entity_type="cash_entry", payload={"amount": "100"})
-    assert not _visible_to_role("cashier", debt)
+    assert _visible_to_role("cashier", debt)
     assert _visible_to_role("cashier", payment)
     assert _visible_to_role("cashier", cash)
+
+
+def test_cashier_explicit_debt_permission_can_hide_debt_transactions():
+    debt = SimpleNamespace(entity_type="transaction", payload={"kind": "debt"})
+    assert not _visible_to_role("cashier", debt, '{"view_debts": false}')
+    assert _visible_to_role("cashier", debt, '{"view_debts": true}')
 
 
 def test_employee_has_no_sync_pull_visibility():
