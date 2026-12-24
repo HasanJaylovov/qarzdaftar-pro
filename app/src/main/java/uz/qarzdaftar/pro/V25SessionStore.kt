@@ -66,7 +66,6 @@ class V25SessionStore(context: Context) {
             val json = JSONObject(String(cipher.doFinal(encrypted), Charsets.UTF_8))
 
             val expiresIn = json.getLong("expires_in")
-            val expiresIn = json.getLong("expires_in")
             val refreshToken = json.optString("refresh_token", "")
             val refreshExpiresIn = json.optLong("refresh_expires_in", 0L)
             val savedAt = json.getLong("saved_at_epoch_seconds")
