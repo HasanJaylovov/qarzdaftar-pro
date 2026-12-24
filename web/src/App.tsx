@@ -277,6 +277,20 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  function handlePosScannerInput(rawCode: string) {
+    const code = rawCode.trim().toLocaleUpperCase();
+    if (!code) return;
+    const product = products.find(p => p.is_active && (
+      (p.barcode || "").trim().toLocaleUpperCase() === code ||
+      (p.sku || "").trim().toLocaleUpperCase() === code
+    ));
+    if (!product) { setError(`SKU / shtrix-kod topilmadi: ${code}`); return; }
+    if (Number(product.quantity) <= 0) { setError(`${product.name}: omborda qoldiq yo‘q.`); return; }
+    setError("");
+    addToPosCart(product);
+    setPosSearch("");
+  }
+
   function addToPosCart(product: Product) {
     if (Number(product.quantity) <= 0) { setError("Mahsulot qoldig‘i mavjud emas."); return; }
     setPosCart(current => {
@@ -399,6 +413,7 @@ export default function App() {
   return <main className="dashboard" data-view={activeModule}>
     <header className="topbar"><div className="brand-inline"><div className="brand-mark small">Q</div><div><strong>QarzFy</strong><small>V25 ONLINE</small></div></div><div className="top-actions"><span className="role-pill">{session.role}</span><button className="ghost" onClick={logout}>Chiqish</button></div></header>
     <section className="welcome"><div><p className="eyebrow">BOSHQARUV PANELI</p><h1>Hisob-kitoblar nazorat ostida.</h1><p className="muted">Mijozlar, qarzlar va kassa holati.</p></div><span className="live-dot">● API ulangan</span></section>
+    {canTakePayments(session.role) && <button type="button" className="home-pos-launch" onClick={() => setActiveModule("pos")}><span className="home-pos-icon">▣</span><span><strong>POS SAVDO</strong><small>Tezkor sotuv · SKU / shtrix-kod skaneri</small></span><b>→</b></button>}
     {error && <p className="error banner">{error}</p>}{notice && <p className="notice">{notice}</p>}
     <nav className="module-nav" aria-label="Asosiy bo‘limlar">
       <button className={activeModule === "home" ? "active" : ""} onClick={() => setActiveModule("home")}>⌂ <span>Bosh sahifa</span></button>
@@ -430,7 +445,10 @@ export default function App() {
         <div className="panel-heading"><div><p className="eyebrow">POINT OF SALE</p><h2>Tezkor savdo</h2></div><span className="count">{posCart.length} tur</span></div>
         <div className="pos-layout">
           <div className="pos-products">
-            <input value={posSearch} onChange={e=>setPosSearch(e.target.value)} placeholder="Mahsulot nomi yoki SKU / shtrix-kod..." onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();const q=posSearch.trim().toLowerCase();const found=products.find(p=>p.is_active && (p.barcode||"").toLowerCase()===q);if(found)addToPosCart(found);}}} />
+            <label className="pos-scanner-label">SKU / SHtrix-kod skaneri
+              <input autoFocus value={posSearch} onChange={e=>setPosSearch(e.target.value)} placeholder="Skanerni ulang va kodni o‘qing yoki qo‘lda kiriting..." onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();handlePosScannerInput(posSearch);}}} />
+            </label>
+            <p className="pos-scanner-hint">USB / Bluetooth skaner klaviatura kabi ishlaydi: kodni o‘qiting — Enter orqali mahsulot savatga qo‘shiladi. SKU va EAN/UPC shtrix-kod qo‘llab-quvvatlanadi.</p>
             <div className="pos-product-grid">{products.filter(p=>p.is_active && (p.name.toLowerCase().includes(posSearch.toLowerCase()) || (p.sku||"").toLowerCase().includes(posSearch.toLowerCase()) || (p.barcode||"").toLowerCase().includes(posSearch.toLowerCase()))).map(product=>
               <button type="button" className="pos-product" key={product.id} disabled={Number(product.quantity)<=0 || busy} onClick={()=>addToPosCart(product)}>
                 <strong>{product.name}</strong><span>{money(product.sale_price)}</span><small>Qoldiq: {product.quantity} {product.unit} · {product.barcode||product.sku||"Kod yo‘q"}</small>
@@ -534,7 +552,8 @@ export default function App() {
           <p className="eyebrow">OMBOR</p><h2>Mahsulotlar</h2>
           <form className="stack" onSubmit={addProduct}>
             <label>Mahsulot nomi<input required minLength={2} value={productName} onChange={e=>setProductName(e.target.value)} placeholder="Masalan: Un 1 kg" /></label>
-            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>\n            <label>Shtrix-kod<input value={productBarcode} onChange={e=>setProductBarcode(e.target.value)} placeholder="EAN / UPC / skaner kodi" /></label>
+            <label>SKU / kod<input value={productSku} onChange={e=>setProductSku(e.target.value)} placeholder="Ixtiyoriy kod" /></label>
+            <label>Shtrix-kod<input value={productBarcode} onChange={e=>setProductBarcode(e.target.value)} placeholder="EAN / UPC / skaner kodi" /></label>
             <div className="inline-form"><label>Birlik<input value={productUnit} onChange={e=>setProductUnit(e.target.value)} /></label><label>Boshlang‘ich miqdor<input type="number" min="0" step="0.001" value={productQuantity} onChange={e=>setProductQuantity(e.target.value)} /></label></div>
             <label>Sotuv narxi<input type="number" min="0" step="0.01" value={productPrice} onChange={e=>setProductPrice(e.target.value)} /></label>
             <button className="primary" disabled={busy}>Mahsulot qo‘shish</button>
