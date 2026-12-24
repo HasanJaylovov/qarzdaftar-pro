@@ -55,7 +55,8 @@ export default function App() {
     ["manage_products","Mahsulotlarni boshqarish"],["pos_sell","POS savdo"],["view_pos_sales","POS savdolarini ko‘rish"],["view_employees","Xodimlarni ko‘rish"],["manage_employees","Xodimlarni boshqarish"]
   ] as const;
   const [productName, setProductName] = useState("");
-  const [productSku, setProductSku] = useState("");\n  const [productBarcode, setProductBarcode] = useState("");
+  const [productSku, setProductSku] = useState("");
+  const [productBarcode, setProductBarcode] = useState("");
   const [productUnit, setProductUnit] = useState("dona");
   const [productQuantity, setProductQuantity] = useState("0");
   const [productPrice, setProductPrice] = useState("0");
