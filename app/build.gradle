@@ -17,8 +17,8 @@ android {
         applicationId "uz.qarzdaftar.pro"
         minSdk 24
         targetSdk 34
-        versionCode 240
-        versionName "24.0-RemotePythonAnywhereAdminSync"
+        versionCode 250
+        versionName "25.0-OwnerPhoneSmsGateway"
         buildConfigField "String", "API_BASE_URL", "\"${qarzfyApiBaseUrl}\""
     }
 
