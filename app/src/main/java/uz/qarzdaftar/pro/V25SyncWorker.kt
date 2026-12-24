@@ -27,8 +27,12 @@ class V25SyncWorker(
         val preferences = applicationContext.getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
         try {
             val session = V25AuthRepository(applicationContext).currentSession()
-                ?: return@withContext Result.success()
+            if (session == null) {
+                Log.w("QarzFySync", "No valid API session; local workspace remains available, sync paused")
+                return@withContext Result.success()
+            }
             activeSession = session
+            Log.i("QarzFySync", "Worker started for role=${session.role}, store=${session.storeId}")
             val deviceKey = "device_id_${session.storeId}_${session.userId}"
             activeDeviceKey = deviceKey
             val deviceId = V25SyncClient.getOrCreateDeviceId(applicationContext, session)
@@ -56,6 +60,7 @@ class V25SyncWorker(
             val currentCursor = database.getSyncCursor(cursorScope)
             val pull = client.pull(session.accessToken, deviceId, currentCursor)
             val changes = pull.optJSONArray("changes") ?: JSONArray()
+            Log.i("QarzFySync", "Pull succeeded: changes=${changes.length()}, cursor=${currentCursor}")
             database.applyRemoteSyncChanges(changes)
             database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
             if (changes.length() > 0) {
@@ -76,8 +81,10 @@ class V25SyncWorker(
             // Only the owner phone performs the one-time, idempotent import of legacy local debts.
             val legacyQueued = if (session.role.equals("owner", ignoreCase = true)) database.enqueueLegacyDebtSyncBatch(50) else 0
             val pending = database.getPendingSyncOperations(50)
+            Log.i("QarzFySync", "Outbox pending operations=${pending.size}")
             if (pending.isNotEmpty()) {
                 val results = client.push(session.accessToken, deviceId, pending)
+                Log.i("QarzFySync", "Push returned ${results.length()} operation results")
                 val handled = HashSet<String>()
                 for (index in 0 until results.length()) {
                     val result = results.optJSONObject(index) ?: continue
