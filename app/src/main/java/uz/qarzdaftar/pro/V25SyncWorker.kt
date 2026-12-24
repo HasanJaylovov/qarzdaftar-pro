@@ -35,14 +35,12 @@ class V25SyncWorker(
             val client = V25SyncClient()
             if (session.role == "owner") {
                 client.registerDevice(session.accessToken, deviceId, deviceName)
-                // The owner's main phone is the store's SIM-based SMS gateway.
-                // Register it once and keep the credential encrypted in Android Keystore.
-                val smsTokens = SmsGatewayTokenStore(applicationContext)
-                if (smsTokens.loadToken().isNullOrBlank()) {
-                    val gatewayToken = V25SmsGatewayClient().register(session.accessToken, deviceId, deviceName)
-                    smsTokens.saveToken(gatewayToken)
+                // SMS gateway ownership is explicit: only the phone the owner
+                // linked in Profile may claim and send the store's SMS queue.
+                // Never auto-register another owner's phone and rotate its token.
+                if (!SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
+                    OwnerPhoneSmsScheduler.start(applicationContext)
                 }
-                OwnerPhoneSmsScheduler.start(applicationContext)
             } else if (!preferences.getBoolean("paired_$deviceKey", false)) {
                 // Staff devices must be explicitly paired by the owner before any sync call.
                 return@withContext Result.success()
