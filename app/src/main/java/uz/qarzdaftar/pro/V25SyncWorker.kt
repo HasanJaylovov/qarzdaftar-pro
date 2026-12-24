@@ -139,10 +139,10 @@ class V25SyncWorker(
         } catch (error: V25AuthClient.V25ApiException) {
             Log.e("QarzFySync", "API error HTTP ${error.statusCode}: ${error.message}", error)
             if (error.statusCode == 401 || error.statusCode == 403) {
-                if (!activeSession?.role.equals("owner", ignoreCase = true)) {
-                    activeDeviceKey?.let { key -> preferences.edit().remove("paired_$key").apply() }
-                }
-                V25SessionStore(applicationContext).clear()
+                // Authentication failure must never erase the locally encrypted session
+                // or cashier pairing. Keep offline access and require an explicit fresh
+                // login before the next sync attempt.
+                Log.e("QarzFySync", "Authentication rejected (HTTP ${error.statusCode}); local session and pairing preserved")
                 Result.success()
             } else if (error.statusCode >= 500 || error.statusCode == 429) {
                 Result.retry()
