@@ -293,6 +293,30 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         cursor.close()
         if (!existing.isNullOrBlank()) return existing
 
+        // Preserve the pre-existing server identity for records already queued or synced
+        // by older V25 builds; changing it would create duplicate customer/product rows.
+        val legacy = db.rawQuery(
+            "SELECT entity_local_id FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ? LIMIT 1",
+            arrayOf(entityType, localRowId)
+        )
+        val wasSynced = legacy.moveToFirst()
+        legacy.close()
+        val queued = db.rawQuery(
+            "SELECT entity_local_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? LIMIT 1",
+            arrayOf(entityType, localRowId)
+        )
+        val wasQueued = queued.moveToFirst()
+        queued.close()
+        if (wasSynced || wasQueued) {
+            val values = ContentValues().apply {
+                put("entity_type", entityType)
+                put("local_row_id", localRowId)
+                put("sync_local_id", localRowId)
+            }
+            db.insertOrThrow("sync_local_identity", null, values)
+            return localRowId
+        }
+
         val generated = "qf-" + UUID.randomUUID().toString()
         val values = ContentValues().apply {
             put("entity_type", entityType)
