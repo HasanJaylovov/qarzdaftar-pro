@@ -1362,16 +1362,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 )
                 enqueueTransactionSync(db, txId, smsEnabled = false)
 
-                // A payment is a real cash inflow; mirror it to the shared cash ledger.
-                if (kind == "Kirim") {
-                    val category = if (isSupplier) "Ta'minotchi to'liq yopildi: $personName" else "Qarz to'liq yopildi: $personName"
-                    db.execSQL(
-                        "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
-                        arrayOf<Any>(category, amount, currency, closedAt, "Barcha qarzlarni yopish")
-                    )
-                    val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
-                    enqueueCashEntrySync(db, cashId)
-                }
+                // Mirror both directions in the cash ledger. A positive customer
+                // balance is settled as an outgoing cash movement, not just a transaction.
+                val category = if (isSupplier) "Ta'minotchi to'liq yopildi: $personName" else "Qarz to'liq yopildi: $personName"
+                db.execSQL(
+                    "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
+                    arrayOf<Any>(kind, category, amount, currency, closedAt, "Barcha qarzlarni yopish")
+                )
+                val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+                enqueueCashEntrySync(db, cashId)
             }
             addSettlement(balanceUzs, "UZS")
             addSettlement(balanceUsd, "USD")
