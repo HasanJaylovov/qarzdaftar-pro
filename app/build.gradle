@@ -4,6 +4,11 @@ plugins {
 }
 
 def qarzfyApiBaseUrl = project.findProperty("QARZFY_API_BASE_URL") ?: "https://qarzfy-v25-api-staging.onrender.com"
+def stableSigningPassword = System.getenv("QARZFY_KEYSTORE_PASSWORD")
+def stableSigningAlias = System.getenv("QARZFY_KEY_ALIAS")
+def stableSigningKeyPassword = System.getenv("QARZFY_KEY_PASSWORD") ?: stableSigningPassword
+def stableKeystoreFile = rootProject.file("qarzfy-upload-key.jks")
+def hasStableSigning = stableSigningPassword && stableSigningAlias && stableSigningKeyPassword && stableKeystoreFile.exists()
 
 android {
     namespace 'uz.qarzdaftar.pro'
@@ -19,12 +24,31 @@ android {
         targetSdk 34
         versionCode 257
         versionName "25.7-SessionRecoverySyncDiagnostics"
-        buildConfigField "String", "API_BASE_URL", "\"${qarzfyApiBaseUrl}\""
+        buildConfigField "String", "API_BASE_URL", "\"\${qarzfyApiBaseUrl}\""
+    }
+
+    signingConfigs {
+        if (hasStableSigning) {
+            stable {
+                storeFile stableKeystoreFile
+                storePassword stableSigningPassword
+                keyAlias stableSigningAlias
+                keyPassword stableSigningKeyPassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasStableSigning) {
+                signingConfig signingConfigs.stable
+            }
+        }
         release {
             minifyEnabled false
+            if (hasStableSigning) {
+                signingConfig signingConfigs.stable
+            }
         }
     }
     compileOptions {
