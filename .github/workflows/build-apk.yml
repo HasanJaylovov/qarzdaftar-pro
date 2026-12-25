@@ -44,7 +44,9 @@ jobs:
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
-          jarsigner -verify "$APK" >/dev/null 2>&1 || true
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK"
           sha256sum "$APK"
 
       - name: Upload APK Artifact
