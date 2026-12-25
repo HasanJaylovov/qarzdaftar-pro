@@ -4344,20 +4344,36 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("🗑 Barcha qarzlarni va tarixni tozalash")
                 .setMessage("${client.name} olgan barcha qarzlar, kirimlar va chiqimlar butunlay o'chirilib, yangi xaridordek bo'm-bo'sh (0 UZS / 0 USD) holatga keltirilsinmi?")
                 .setPositiveButton("✅ Ha, bo'm-bo'sh qilib tozalash") { _, _ ->
-                    if (curUzsAbs > 0L || curUsdAbs > 0L) {
-                        val repAmt = if (curUzsAbs > 0L) curUzsAbs else curUsdAbs
-                        val repCur = if (curUzsAbs > 0L) "UZS" else "USD"
-                        // Qarzlar kompensatsion yozuv bilan yopiladi; tarix saqlanadi.
-                        db.wipePersonHistoryCompletely(client.name, isSupplier)
-                        triggerBackgroundSmsAndVoiceCall(client.name, client.phone, repAmt, "ToliqYopildi", "Barcha qarzlar yopildi va tozalandi", "", isSupplier, repCur)
-                    } else {
-                        db.wipePersonHistoryCompletely(client.name, isSupplier)
+                    // Keep the entire destructive-looking workflow guarded: SQLite, SMS,
+                    // UI refresh, or dialog callbacks must not terminate the Activity.
+                    try {
+                        if (curUzsAbs > 0L || curUsdAbs > 0L) {
+                            val repAmt = if (curUzsAbs > 0L) curUzsAbs else curUsdAbs
+                            val repCur = if (curUzsAbs > 0L) "UZS" else "USD"
+                            // Ledger closure is committed locally first; history is preserved.
+                            db.wipePersonHistoryCompletely(client.name, isSupplier)
+                            // SMS is best-effort and must never roll back/interrupt debt closure.
+                            try {
+                                triggerBackgroundSmsAndVoiceCall(client.name, client.phone, repAmt,
+                                    "ToliqYopildi", "Barcha qarzlar yopildi va tozalandi", "",
+                                    isSupplier, repCur)
+                            } catch (smsError: Exception) {
+                                Log.e("QarzFyWipe", "Debt closure succeeded but SMS scheduling failed", smsError)
+                            }
+                        } else {
+                            db.wipePersonHistoryCompletely(client.name, isSupplier)
+                        }
+                        Toast.makeText(this, "✅ ${client.name} qarzlari yopildi; moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
+                        dialog.dismiss()
+                        renderMainWorkspace()
+                        val freshClient = db.getPersonByName(client.name, isSupplier)
+                        if (freshClient != null) showPersonFullHistoryAndActionSheet(freshClient, isSupplier)
+                    } catch (wipeError: Exception) {
+                        Log.e("QarzFyWipe", "Full debt closure failed safely for ${client.name}", wipeError)
+                        Toast.makeText(this,
+                            "Xatolik: qarz amali bajarilmadi. Ma'lumotlar saqlangan. Xato: ${wipeError.message ?: "noma'lum"}",
+                            Toast.LENGTH_LONG).show()
                     }
-                    Toast.makeText(this, "✅ ${client.name} qarzlari yopildi; moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
-                    dialog.dismiss()
-                    renderMainWorkspace()
-                    val freshClient = db.getPersonByName(client.name, isSupplier)
-                    if (freshClient != null) showPersonFullHistoryAndActionSheet(freshClient, isSupplier)
                 }
                 .setNeutralButton("📦 Arxivga o'tkazish") { _, _ ->
                     AlertDialog.Builder(this)
