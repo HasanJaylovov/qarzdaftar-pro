@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -8,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import AuditLog, Client, FinancialTransaction, SmsOutbox, Store
+from app.sync_feed import publish_sync_change
 from app.tenancy import TenantContext, has_permission, require_permission, require_roles, require_tenant
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
@@ -44,9 +46,36 @@ async def _create_entry(payload: TransactionCreate, idempotency_key: str, ctx: T
         raise HTTPException(status_code=404, detail="Client not found")
     store = await db.scalar(select(Store).where(Store.id == ctx.store_id))
     currency = payload.currency or (store.currency if store else "UZS")
+    if not client.legacy_id:
+        client.legacy_id = f"web-{uuid4()}"
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+        payload={"name": client.name, "phone": client.phone, "note": client.note,
+                 "address": client.address, "folder": client.folder or "Barchasi",
+                 "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                 "opening_balances": {}},
+    )
     entry_id = uuid4()
-    entry = FinancialTransaction(id=entry_id, store_id=ctx.store_id, client_id=client.id, amount=payload.amount, currency=currency, kind=payload.kind, idempotency_key=idempotency_key, created_by=ctx.user_id, note=payload.note)
+    occurred_at = datetime.now(timezone.utc)
+    entry = FinancialTransaction(
+        id=entry_id, store_id=ctx.store_id, client_id=client.id,
+        amount=payload.amount, currency=currency, kind=payload.kind,
+        idempotency_key=idempotency_key, legacy_tx_id=str(entry_id),
+        person_name_snapshot=client.name, person_phone_snapshot=client.phone,
+        occurred_at=occurred_at, is_supplier=bool(client.is_supplier),
+        created_by=ctx.user_id, note=payload.note,
+    )
     db.add(entry)
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="transaction", local_id=str(entry_id),
+        payload={
+            "client_local_id": client.legacy_id, "amount": str(payload.amount),
+            "currency": currency, "kind": payload.kind, "date": occurred_at.isoformat(),
+            "note": payload.note, "person_name": client.name,
+            "person_phone": client.phone, "is_supplier": bool(client.is_supplier),
+            "sms_enabled": False,
+        },
+    )
     if payload.kind == "debt" and client.phone and client.phone.strip():
         sms_message = (
             f"QarzFy: {store.name if store else 'Do‘kon'}da sizga "
@@ -118,18 +147,50 @@ async def reverse_transaction(
     if existing is not None:
         return existing
 
+    client = await db.scalar(select(Client).where(
+        Client.id == original.client_id, Client.store_id == ctx.store_id,
+    ).with_for_update())
+    if client is None:
+        raise HTTPException(status_code=409, detail="Transaction customer is unavailable")
+    if not client.legacy_id:
+        client.legacy_id = f"web-{uuid4()}"
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+        payload={"name": client.name, "phone": client.phone, "note": client.note,
+                 "address": client.address, "folder": client.folder or "Barchasi",
+                 "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                 "opening_balances": {}},
+    )
+    reversal_id = uuid4()
+    reversal_time = datetime.now(timezone.utc)
+    reversal_kind = "payment" if original.kind == "debt" else "debt"
     reversal = FinancialTransaction(
-        id=uuid4(),
+        id=reversal_id,
         store_id=ctx.store_id,
         client_id=original.client_id,
         amount=original.amount,
         currency=original.currency,
-        kind="payment" if original.kind == "debt" else "debt",
+        kind=reversal_kind,
         idempotency_key=reversal_key,
+        legacy_tx_id=str(reversal_id),
+        person_name_snapshot=client.name,
+        person_phone_snapshot=client.phone,
+        occurred_at=reversal_time,
+        is_supplier=bool(client.is_supplier),
         created_by=ctx.user_id,
         note=f"Bekor qilish: {original.id}",
     )
     db.add(reversal)
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="transaction", local_id=str(reversal_id),
+        payload={
+            "client_local_id": client.legacy_id, "amount": str(original.amount),
+            "currency": original.currency, "kind": reversal_kind,
+            "date": reversal_time.isoformat(), "note": reversal.note,
+            "person_name": client.name, "person_phone": client.phone,
+            "is_supplier": bool(client.is_supplier), "sms_enabled": False,
+        },
+    )
     db.add(AuditLog(
         store_id=ctx.store_id,
         actor_user_id=ctx.user_id,

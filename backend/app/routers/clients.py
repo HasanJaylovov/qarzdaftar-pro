@@ -1,12 +1,13 @@
 from datetime import datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import AuditLog, Client, ClientOpeningBalance, FinancialTransaction, Store
+from app.sync_feed import publish_sync_change
 from app.tenancy import TenantContext, has_permission, require_permission
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -136,8 +137,16 @@ async def create_client(
     ctx: TenantContext = Depends(require_permission("add_customer", default_roles=("manager",))),
     db: AsyncSession = Depends(get_db),
 ):
-    client = Client(store_id=ctx.store_id, name=payload.name.strip(), phone=payload.phone.strip() if payload.phone else None, note=payload.note)
+    client = Client(store_id=ctx.store_id, legacy_id=f"web-{uuid4()}", name=payload.name.strip(), phone=payload.phone.strip() if payload.phone else None, note=payload.note)
     db.add(client)
+    await db.flush()
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+        payload={"name": client.name, "phone": client.phone, "note": client.note,
+                 "address": client.address, "folder": client.folder or "Barchasi",
+                 "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                 "opening_balances": {}},
+    )
     await db.commit()
     await db.refresh(client)
     return _serialize(client, None, ctx)
@@ -163,6 +172,17 @@ async def restore_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Archived client not found")
     client.is_active = True
+    if client.folder == "Arxiv":
+        client.folder = "Barchasi"
+    if not client.legacy_id:
+        client.legacy_id = f"web-{uuid4()}"
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+        payload={"name": client.name, "phone": client.phone, "note": client.note,
+                 "address": client.address, "folder": client.folder or "Barchasi",
+                 "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                 "opening_balances": {}},
+    )
     db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action="client.restored", entity_type="client", entity_id=str(client.id), details='{"source":"web"}'))
     await db.commit()
     await db.refresh(client)
@@ -211,6 +231,15 @@ async def archive_client(
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
     client.is_active = False
+    if not client.legacy_id:
+        client.legacy_id = f"web-{uuid4()}"
+    await publish_sync_change(
+        db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+        payload={"name": client.name, "phone": client.phone, "note": client.note,
+                 "address": client.address, "folder": client.folder or "Arxiv",
+                 "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                 "opening_balances": {}}, is_deleted=True,
+    )
     db.add(AuditLog(store_id=ctx.store_id, actor_user_id=ctx.user_id, action="client.archived", entity_type="client", entity_id=str(client.id), details='{"source":"web"}'))
     await db.commit()
     return None

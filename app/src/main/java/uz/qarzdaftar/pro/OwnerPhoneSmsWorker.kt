@@ -24,6 +24,10 @@ class OwnerPhoneSmsWorker(
     override fun doWork(): Result {
         val tokens = SmsGatewayTokenStore(applicationContext)
         val token = tokens.loadToken() ?: return Result.success()
+        // Do not claim jobs until Android has granted SEND_SMS. This keeps the
+        // server queue intact while the owner decides whether to grant permission.
+        val permission = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.SEND_SMS)
+        if (permission != PackageManager.PERMISSION_GRANTED) return Result.success()
         val client = V25SmsGatewayClient()
         val jobs = try {
             client.fetchJobs(token)
@@ -38,13 +42,6 @@ class OwnerPhoneSmsWorker(
         for (job in jobs) {
             if (tokens.wasSent(job.id)) {
                 try { client.report(token, job.id, sent = true) } catch (_: Exception) { return Result.retry() }
-                continue
-            }
-
-            val permission = ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.SEND_SMS)
-            if (permission != PackageManager.PERMISSION_GRANTED) {
-                try { client.report(token, job.id, sent = false, error = "Asosiy telefonda SMS yuborish ruxsati berilmagan") }
-                catch (_: Exception) { return Result.retry() }
                 continue
             }
 

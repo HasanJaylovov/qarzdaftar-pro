@@ -154,6 +154,8 @@ async def claim_jobs(
             or_(
                 SmsOutbox.status == "queued",
                 (SmsOutbox.status == "processing") & (SmsOutbox.locked_at < stale_before),
+                # Retry transient/permission failures automatically, but cap attempts.
+                (SmsOutbox.status == "failed") & (SmsOutbox.attempts < 5),
             ),
         )
         .order_by(SmsOutbox.created_at)

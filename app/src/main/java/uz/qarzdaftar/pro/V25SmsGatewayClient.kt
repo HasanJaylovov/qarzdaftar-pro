@@ -19,6 +19,9 @@ class V25SmsGatewayClient(
         return JSONObject(response).getString("gateway_token")
     }
 
+    fun status(accessToken: String): JSONObject =
+        JSONObject(request("/api/v1/sms/gateway/status", "GET", accessToken = accessToken))
+
     fun revoke(accessToken: String) {
         request("/api/v1/sms/gateway/revoke", "POST", accessToken = accessToken)
     }
@@ -31,6 +34,9 @@ class V25SmsGatewayClient(
             OwnerSmsJob(item.getString("id"), item.getString("phone"), item.getString("message"))
         }
     }
+
+    fun listOutbox(accessToken: String): JSONArray =
+        JSONArray(request("/api/v1/sms/gateway/outbox?limit=20", "GET", accessToken = accessToken))
 
     fun report(gatewayToken: String, jobId: String, sent: Boolean, error: String? = null) {
         val body = JSONObject().put("status", if (sent) "sent" else "failed")

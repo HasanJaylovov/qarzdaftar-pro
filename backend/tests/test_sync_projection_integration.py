@@ -132,6 +132,46 @@ async def test_projects_client_transaction_product_cash_and_employee(db_session)
 
 
 @pytest.mark.asyncio
+async def test_transaction_status_update_is_versioned_without_duplicate_ledger_row(db_session):
+    session, store, user = db_session
+    await _project(
+        session, store, user, entity_type="client", local_id="status-client",
+        payload={"name": "Status Client"},
+    )
+    original = {
+        "client_local_id": "status-client",
+        "kind": "debt",
+        "amount": "125000",
+        "currency": "UZS",
+        "status": "Faol",
+        "person_name": "Status Client",
+        "person_phone": "+998901112233",
+        "is_supplier": False,
+        "sms_enabled": False,
+    }
+    await _project(
+        session, store, user, entity_type="transaction", local_id="status-tx",
+        payload=original,
+    )
+    await session.commit()
+
+    updated = {**original, "status": "O'chirildi"}
+    await _project(
+        session, store, user, entity_type="transaction", local_id="status-tx",
+        payload=updated,
+    )
+    await session.commit()
+
+    rows = (await session.scalars(
+        select(FinancialTransaction).where(FinancialTransaction.store_id == store.id)
+    )).all()
+    assert len(rows) == 1
+    assert rows[0].amount == Decimal("125000.00")
+    assert rows[0].kind == "debt"
+    assert rows[0].status == "O'chirildi"
+
+
+@pytest.mark.asyncio
 async def test_transaction_cannot_resolve_client_from_another_store(db_session):
     session, store_a, user = db_session
     store_b = Store(name="Other Store", currency="UZS")
@@ -273,7 +313,7 @@ async def test_new_operation_id_cannot_duplicate_transaction_local_identity(db_s
     )
     await session.commit()
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(ValueError, match="Transaction status is required"):
         await _project(
             session, store, user, entity_type="transaction", local_id="same-tx-id",
             payload={
@@ -333,6 +373,67 @@ async def test_push_replay_changed_payload_and_stale_version_are_safe(db_session
     assert stale_result.results[0].status == "conflict"
     assert await session.scalar(select(func.count()).select_from(Client)) == 1
     assert await session.scalar(select(func.count()).select_from(SyncOperation)) == 1
+
+
+@pytest.mark.asyncio
+async def test_push_accepts_versioned_transaction_status_update(db_session):
+    session, store, user = db_session
+    device_id = uuid4()
+    session.add(SyncDevice(
+        store_id=store.id, device_id=device_id, user_id=user.id,
+        app_version="25.0", device_name="Owner device",
+    ))
+    await session.commit()
+    ctx = TenantContext(
+        user_id=user.id, store_id=store.id, role="owner", permissions="{}",
+    )
+
+    client_op = SyncOperationInput(
+        operation_id=uuid4(), entity_type="client", local_id="status-route-client",
+        action="upsert", expected_version=0, payload={"name": "Status Route Client"},
+    )
+    client_result = await push_changes(
+        PushRequest(device_id=device_id, operations=[client_op]), ctx, session,
+    )
+    assert client_result.results[0].status == "accepted"
+
+    transaction_payload = {
+        "client_local_id": "status-route-client",
+        "kind": "debt",
+        "amount": "50000",
+        "currency": "UZS",
+        "status": "Faol",
+        "person_name": "Status Route Client",
+        "is_supplier": False,
+        "sms_enabled": False,
+    }
+    first_tx = SyncOperationInput(
+        operation_id=uuid4(), entity_type="transaction", local_id="status-route-tx",
+        action="upsert", expected_version=0, payload=transaction_payload,
+    )
+    first_result = await push_changes(
+        PushRequest(device_id=device_id, operations=[first_tx]), ctx, session,
+    )
+    assert first_result.results[0].status == "accepted"
+    assert first_result.results[0].version == 1
+
+    status_tx = SyncOperationInput(
+        operation_id=uuid4(), entity_type="transaction", local_id="status-route-tx",
+        action="upsert", expected_version=1,
+        payload={**transaction_payload, "status": "O'chirildi"},
+    )
+    status_result = await push_changes(
+        PushRequest(device_id=device_id, operations=[status_tx]), ctx, session,
+    )
+    assert status_result.results[0].status == "accepted"
+    assert status_result.results[0].version == 2
+    assert await session.scalar(
+        select(func.count()).select_from(FinancialTransaction)
+    ) == 1
+    transaction = await session.scalar(select(FinancialTransaction).where(
+        FinancialTransaction.legacy_tx_id == "status-route-tx"
+    ))
+    assert transaction.status == "O'chirildi"
 
 
 @pytest.mark.asyncio

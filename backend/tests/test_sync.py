@@ -45,6 +45,27 @@ def test_sync_operation_hash_is_deterministic():
     )
     assert _request_hash(operation) == _request_hash(operation)
 
+def test_transaction_status_update_is_a_versioned_upsert():
+    operation = SyncOperationInput(
+        operation_id="e5a49f80-02f3-4e56-9e4a-0b0a8ec6a0c2",
+        entity_type="transaction",
+        local_id="qf-transaction-uuid",
+        action="upsert",
+        expected_version=3,
+        payload={
+            "client_local_id": "qf-client-uuid",
+            "kind": "debt",
+            "amount": "125000",
+            "currency": "UZS",
+            "status": "O'chirildi / Bekor qilindi",
+            "person_name": "Ali",
+            "person_phone": "+998901234567",
+            "sms_enabled": False,
+        },
+    )
+    assert operation.expected_version == 3
+    assert operation.payload["status"].startswith("O'chirildi")
+
 
 def test_sync_operation_rejects_oversized_payload():
     with pytest.raises(ValidationError):
@@ -59,13 +80,24 @@ def test_sync_operation_rejects_oversized_payload():
 
 
 
-def test_cashier_pull_hides_debt_transactions():
+def test_cashier_pull_includes_customer_debt_payment_and_cash_records():
+    client = SimpleNamespace(entity_type="client", payload={"name": "Ali"})
     debt = SimpleNamespace(entity_type="transaction", payload={"kind": "debt"})
     payment = SimpleNamespace(entity_type="transaction", payload={"kind": "payment"})
     cash = SimpleNamespace(entity_type="cash_entry", payload={"amount": "100"})
-    assert not _visible_to_role("cashier", debt)
+    assert _visible_to_role("cashier", client)
+    assert _visible_to_role("cashier", debt)
     assert _visible_to_role("cashier", payment)
     assert _visible_to_role("cashier", cash)
+
+
+def test_cashier_explicit_visibility_permissions_are_respected():
+    client = SimpleNamespace(entity_type="client", payload={"name": "Ali"})
+    debt = SimpleNamespace(entity_type="transaction", payload={"kind": "debt"})
+    assert not _visible_to_role("cashier", client, '{"view_customers": false}')
+    assert not _visible_to_role("cashier", debt, '{"view_debts": false}')
+    assert _visible_to_role("cashier", client, '{"view_customers": true}')
+    assert _visible_to_role("cashier", debt, '{"view_debts": true}')
 
 
 def test_employee_has_no_sync_pull_visibility():

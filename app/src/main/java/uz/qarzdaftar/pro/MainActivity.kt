@@ -20,8 +20,11 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Environment
 import android.os.StrictMode
+import android.util.Log
 import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.telephony.SmsManager
@@ -122,7 +125,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 6) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 10) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -157,6 +160,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 address TEXT DEFAULT ''
             )
         """.trimIndent())
+
+        // Server opening balance is stored independently from the live balance.
+        try { db.execSQL("ALTER TABLE clients ADD COLUMN sync_opening_bal_uzs INTEGER NOT NULL DEFAULT 0") } catch (_: Exception) {}
+        try { db.execSQL("ALTER TABLE clients ADD COLUMN sync_opening_bal_usd REAL NOT NULL DEFAULT 0") } catch (_: Exception) {}
+        try { db.execSQL("ALTER TABLE clients ADD COLUMN sync_balance_initialized INTEGER NOT NULL DEFAULT 0") } catch (_: Exception) {}
 
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS transactions (
@@ -236,6 +244,50 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         """.trimIndent())
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_outbox_state_created ON sync_outbox(state, created_at)")
 
+        // Server-side sync IDs must be unique across all cashier phones, not local SQLite row IDs.
+        db.execSQL("""
+            CREATE TABLE IF NOT EXISTS sync_local_identity (
+                entity_type TEXT NOT NULL,
+                local_row_id TEXT NOT NULL,
+                sync_local_id TEXT NOT NULL,
+                PRIMARY KEY (entity_type, local_row_id),
+                UNIQUE (entity_type, sync_local_id)
+            )
+        """.trimIndent())
+
+        // Upgrade an earlier V25 preview schema that used a globally unique sync_local_id.
+        var rebuildSyncIdentity = false
+        val identityIndexes = db.rawQuery("PRAGMA index_list(sync_local_identity)", null)
+        while (identityIndexes.moveToNext()) {
+            if (identityIndexes.getInt(identityIndexes.getColumnIndexOrThrow("unique")) != 1) continue
+            val indexName = identityIndexes.getString(identityIndexes.getColumnIndexOrThrow("name"))
+            val indexInfo = db.rawQuery("PRAGMA index_info('$indexName')", null)
+            val columns = mutableListOf<String>()
+            while (indexInfo.moveToNext()) {
+                columns.add(indexInfo.getString(indexInfo.getColumnIndexOrThrow("name")))
+            }
+            indexInfo.close()
+            if (columns == listOf("sync_local_id")) rebuildSyncIdentity = true
+        }
+        identityIndexes.close()
+        if (rebuildSyncIdentity) {
+            db.execSQL("ALTER TABLE sync_local_identity RENAME TO sync_local_identity_legacy")
+            db.execSQL("""
+                CREATE TABLE sync_local_identity (
+                    entity_type TEXT NOT NULL,
+                    local_row_id TEXT NOT NULL,
+                    sync_local_id TEXT NOT NULL,
+                    PRIMARY KEY (entity_type, local_row_id),
+                    UNIQUE (entity_type, sync_local_id)
+                )
+            """.trimIndent())
+            db.execSQL("""
+                INSERT OR IGNORE INTO sync_local_identity (entity_type, local_row_id, sync_local_id)
+                SELECT entity_type, local_row_id, sync_local_id FROM sync_local_identity_legacy
+            """.trimIndent())
+            db.execSQL("DROP TABLE sync_local_identity_legacy")
+        }
+
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS sync_entity_map (
                 entity_type TEXT NOT NULL,
@@ -258,6 +310,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         createTables(db)
+        if (oldVersion < 9 && newVersion >= 9) {
+            // Version 9 adds durable opening-balance columns. Re-pull the feed once
+            // so existing installations initialize them from the server. Existing
+            // identity maps make this replay idempotent; financial rows are not duplicated.
+            db.delete("sync_metadata", "key LIKE 'pull_cursor_%'", null)
+        }
+        if (oldVersion < 10 && newVersion >= 10) {
+            // Re-submit operations previously rejected by the old cashier permission
+            // rule. Server idempotency prevents duplicate financial records.
+            db.execSQL("UPDATE sync_outbox SET state = 'pending', next_attempt_at = 0, last_error = NULL WHERE state = 'conflict'")
+        }
     }
 
     fun nowStr(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
@@ -274,32 +337,89 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
 
+    private fun getOrCreateSyncLocalId(db: SQLiteDatabase, entityType: String, localRowId: String): String {
+        val cursor = db.rawQuery(
+            "SELECT sync_local_id FROM sync_local_identity WHERE entity_type = ? AND local_row_id = ? LIMIT 1",
+            arrayOf(entityType, localRowId)
+        )
+        val existing = if (cursor.moveToFirst()) cursor.getString(0) else null
+        cursor.close()
+        if (!existing.isNullOrBlank()) return existing
+
+        // Preserve the pre-existing server identity for records already queued or synced
+        // by older V25 builds; changing it would create duplicate customer/product rows.
+        val legacy = db.rawQuery(
+            "SELECT entity_local_id FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ? LIMIT 1",
+            arrayOf(entityType, localRowId)
+        )
+        val wasSynced = legacy.moveToFirst()
+        legacy.close()
+        val queued = db.rawQuery(
+            "SELECT entity_local_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? LIMIT 1",
+            arrayOf(entityType, localRowId)
+        )
+        val wasQueued = queued.moveToFirst()
+        queued.close()
+        if (wasSynced || wasQueued) {
+            val values = ContentValues().apply {
+                put("entity_type", entityType)
+                put("local_row_id", localRowId)
+                put("sync_local_id", localRowId)
+            }
+            db.insertOrThrow("sync_local_identity", null, values)
+            return localRowId
+        }
+
+        val generated = "qf-" + UUID.randomUUID().toString()
+        val values = ContentValues().apply {
+            put("entity_type", entityType)
+            put("local_row_id", localRowId)
+            put("sync_local_id", generated)
+        }
+        db.insertOrThrow("sync_local_identity", null, values)
+        return generated
+    }
+
     private fun enqueueSyncOperation(db: SQLiteDatabase, entityType: String, localId: String, payload: JSONObject, action: String = "upsert") {
         if (localId.isBlank()) return
+        // A numeric SQLite ID such as "1" is only unique inside one phone. Give each
+        // local record a persistent UUID identity before it reaches the shared store feed.
+        val syncLocalId = getOrCreateSyncLocalId(db, entityType, localId)
+        if (entityType == "transaction" && payload.has("client_local_id")) {
+            val localClientId = payload.optString("client_local_id")
+            if (localClientId.isNotBlank()) {
+                payload.put("client_local_id", getOrCreateSyncLocalId(db, "client", localClientId))
+            }
+        }
         if (entityType == "cash_entry" && !payload.has("register_id")) {
             val selectedRegister = ctx.getSharedPreferences("qarzfy_v25_cash_register", Context.MODE_PRIVATE)
                 .getString("selected_register_id", null)
             if (!selectedRegister.isNullOrBlank()) payload.put("register_id", selectedRegister)
         }
 
-        // Mutable records are coalesced while still pending; financial entries remain append-only.
-        if (action == "upsert" && entityType in setOf("client", "product", "employee")) {
+        // Coalesce edits to a transaction only while its first insert is still pending.
+        // Once accepted by the server, a later upsert is a status-only versioned update.
+        if (action == "upsert" && entityType in setOf("client", "product", "employee", "transaction")) {
             val pending = db.rawQuery(
                 "SELECT operation_id FROM sync_outbox WHERE entity_type = ? AND entity_local_id = ? AND operation_type = 'upsert' AND state = 'pending' ORDER BY CAST(created_at AS INTEGER) DESC, rowid DESC LIMIT 1",
-                arrayOf(entityType, localId)
+                arrayOf(entityType, syncLocalId)
             )
             val pendingId = if (pending.moveToFirst()) pending.getString(0) else null
             pending.close()
             if (pendingId != null) {
-                db.execSQL("UPDATE sync_outbox SET payload_json = ?, created_at = ? WHERE operation_id = ?",
-                    arrayOf(payload.toString(), System.currentTimeMillis().toString(), pendingId))
+                // Preserve the first enqueue timestamp so a customer upsert cannot
+                // drift behind its dependent financial transactions in the outbox.
+                db.execSQL(
+                    "UPDATE sync_outbox SET payload_json = ?, next_attempt_at = 0, attempt_count = 0, last_error = NULL WHERE operation_id = ?",
+                    arrayOf(payload.toString(), pendingId)
+                )
                 return
             }
         }
 
         val versionCursor = db.rawQuery(
             "SELECT server_version FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ?",
-            arrayOf(entityType, localId)
+            arrayOf(entityType, syncLocalId)
         )
         val expectedVersion = if (versionCursor.moveToFirst()) versionCursor.getInt(0) else 0
         versionCursor.close()
@@ -307,7 +427,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val values = ContentValues().apply {
             put("operation_id", UUID.randomUUID().toString())
             put("entity_type", entityType)
-            put("entity_local_id", localId)
+            put("entity_local_id", syncLocalId)
             put("operation_type", action)
             put("expected_version", expectedVersion)
             put("payload_json", payload.toString())
@@ -315,12 +435,35 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("state", "pending")
         }
         db.insertOrThrow("sync_outbox", null, values)
-        if (V25SessionStore(ctx).load() != null) V25SyncScheduler.kick(ctx)
+        val hasLocalSession = V25SessionStore(ctx).load() != null
+        Log.i("QarzFySync", "Queued ${entityType} operation; sessionAvailable=${hasLocalSession}")
+        if (hasLocalSession) V25SyncScheduler.kick(ctx)
     }
 
-    private fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
-        val c = db.rawQuery("SELECT name, phone, address, folder, due_date, is_supplier FROM clients WHERE id = ?", arrayOf(clientId.toString()))
+    fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
+        val c = db.rawQuery(
+            """
+            SELECT c.name, c.phone, c.address, c.folder, c.due_date, c.is_supplier,
+                c.bal_uzs, c.bal_usd,
+                COALESCE(SUM(CASE WHEN t.currency = 'UZS'
+                    THEN CASE WHEN t.kind = 'Chiqim' THEN -ABS(t.amount) ELSE ABS(t.amount) END
+                    ELSE 0 END), 0) AS tx_net_uzs,
+                COALESCE(SUM(CASE WHEN t.currency = 'USD'
+                    THEN CASE WHEN t.kind = 'Chiqim' THEN -ABS(t.amount) ELSE ABS(t.amount) END
+                    ELSE 0 END), 0) AS tx_net_usd
+            FROM clients c
+            LEFT JOIN transactions t ON t.person_name = c.name AND t.is_supplier = c.is_supplier
+            WHERE c.id = ?
+            GROUP BY c.id
+            """.trimIndent(),
+            arrayOf(clientId.toString())
+        )
         if (!c.moveToFirst()) { c.close(); return }
+        val openingBalances = JSONObject()
+        val openingUzs = c.getLong(6) - c.getLong(8)
+        val openingUsd = c.getDouble(7) - c.getDouble(9)
+        if (openingUzs != 0L) openingBalances.put("UZS", openingUzs)
+        if (kotlin.math.abs(openingUsd) > 0.000001) openingBalances.put("USD", openingUsd)
         val payload = JSONObject()
             .put("name", c.getString(0) ?: "")
             .put("phone", c.getString(1) ?: "")
@@ -328,12 +471,80 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("folder", c.getString(3) ?: "Barchasi")
             .put("due_date", c.getString(4) ?: "")
             .put("is_supplier", c.getInt(5) == 1)
-            .put("opening_balances", JSONObject())
+            .put("opening_balances", openingBalances)
         c.close()
         enqueueSyncOperation(db, "client", clientId.toString(), payload)
     }
 
-    private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String) {
+    private fun hasSyncOperationOrMap(db: SQLiteDatabase, entityType: String, syncLocalId: String): Boolean {
+        val c = db.rawQuery(
+            """
+            SELECT 1 FROM sync_entity_map
+            WHERE entity_type = ? AND entity_local_id = ?
+            UNION ALL
+            SELECT 1 FROM sync_outbox
+            WHERE entity_type = ? AND entity_local_id = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(entityType, syncLocalId, entityType, syncLocalId)
+        )
+        val exists = c.moveToFirst()
+        c.close()
+        return exists
+    }
+
+    /**
+     * Incrementally imports pre-sync debt history from the owner's local database.
+     * Client profiles are sent first; their transactions are queued only after the
+     * server has acknowledged each client. Stable local identities make reruns safe.
+     */
+    fun enqueueLegacyDebtSyncBatch(limit: Int = 50): Int {
+        val db = writableDatabase
+        val safeLimit = limit.coerceIn(1, 50)
+        val clientIds = mutableListOf<Long>()
+        val clients = db.rawQuery("SELECT id FROM clients ORDER BY id ASC", null)
+        while (clients.moveToNext() && clientIds.size < safeLimit) {
+            val clientId = clients.getLong(0)
+            val syncId = getOrCreateSyncLocalId(db, "client", clientId.toString())
+            if (!hasSyncOperationOrMap(db, "client", syncId)) clientIds.add(clientId)
+        }
+        clients.close()
+        if (clientIds.isNotEmpty()) {
+            clientIds.forEach { enqueueClientSync(db, it) }
+            return clientIds.size
+        }
+
+        var queued = 0
+        val transactions = db.rawQuery(
+            "SELECT tx_id, person_name, is_supplier FROM transactions WHERE tx_id IS NOT NULL AND TRIM(tx_id) != '' ORDER BY id ASC",
+            null
+        )
+        while (transactions.moveToNext() && queued < safeLimit) {
+            val txId = transactions.getString(0) ?: continue
+            val personName = transactions.getString(1) ?: ""
+            val isSupplier = transactions.getInt(2) == 1
+            if (txId.isBlank()) continue
+            val txSyncId = getOrCreateSyncLocalId(db, "transaction", txId)
+            if (hasSyncOperationOrMap(db, "transaction", txSyncId)) continue
+
+            val client = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, if (isSupplier) "1" else "0")
+            )
+            val clientId = if (client.moveToFirst()) client.getLong(0) else null
+            client.close()
+            if (clientId == null) continue
+
+            val clientSyncId = getOrCreateSyncLocalId(db, "client", clientId.toString())
+            if (!hasSyncOperationOrMap(db, "client", clientSyncId)) continue
+            enqueueTransactionSync(db, txId, smsEnabled = false)
+            queued++
+        }
+        transactions.close()
+        return queued
+    }
+
+    private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String, smsEnabled: Boolean = true) {
         val c = db.rawQuery("SELECT kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
         if (!c.moveToFirst()) { c.close(); return }
         val kind = c.getString(0) ?: "Chiqim"
@@ -356,9 +567,29 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("person_name", name)
             .put("person_phone", phone)
             .put("is_supplier", supplier)
-            .put("sms_enabled", ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
+            // Historical backfill must never resend SMS notifications for old debts.
+            .put("sms_enabled", smsEnabled && ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
         c.close()
         enqueueSyncOperation(db, "transaction", txId, payload)
+    }
+
+    private fun enqueueCashEntrySync(db: SQLiteDatabase, cashId: Long) {
+        val c = db.rawQuery(
+            "SELECT type, category, amount, currency, pay_type, date, note, creator FROM kassa WHERE id = ? LIMIT 1",
+            arrayOf(cashId.toString())
+        )
+        if (!c.moveToFirst()) { c.close(); return }
+        val payload = JSONObject()
+            .put("direction", if (c.getString(0) == "Chiqim") "out" else "in")
+            .put("category", (c.getString(1) ?: "Umumiy").take(80))
+            .put("amount", c.getLong(2))
+            .put("currency", c.getString(3) ?: "UZS")
+            .put("payment_type", c.getString(4) ?: "Naqd")
+            .put("date", c.getString(5) ?: nowStr())
+            .put("note", c.getString(6) ?: "")
+            .put("creator_label", c.getString(7) ?: "Avto")
+        c.close()
+        enqueueSyncOperation(db, "cash_entry", cashId.toString(), payload)
     }
 
     fun getPendingSyncOperations(limit: Int = 50): List<SyncOutboxOperation> {
@@ -388,8 +619,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     fun getPendingSyncCount(): Int {
         return android.database.DatabaseUtils.longForQuery(
             readableDatabase,
-            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending'",
-            null
+            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending' AND next_attempt_at <= ?",
+            arrayOf(System.currentTimeMillis().toString())
         ).toInt()
     }
 
@@ -415,13 +646,54 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
     }
 
-    fun acknowledgeSyncOperation(operationId: String, entityType: String, localId: String, serverVersion: Int) {
+    fun rebaseSyncOperation(operationId: String, serverVersion: Int, error: String) {
+        // A concurrent status change is safe to retry against the latest server version.
+        // Use a fresh operation UUID because the old request hash included its old version.
+        val values = ContentValues().apply {
+            put("operation_id", UUID.randomUUID().toString())
+            put("expected_version", serverVersion.coerceAtLeast(0))
+            put("state", "pending")
+            put("next_attempt_at", 0L)
+            put("attempt_count", 0)
+            putNull("last_error")
+            put("created_at", System.currentTimeMillis().toString())
+        }
+        writableDatabase.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
+    }
+
+    fun acknowledgeSyncOperation(
+        operationId: String,
+        entityType: String,
+        localId: String,
+        serverVersion: Int,
+        sentPayloadJson: String? = null
+    ) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
+            val current = db.rawQuery(
+                "SELECT payload_json FROM sync_outbox WHERE operation_id = ? LIMIT 1",
+                arrayOf(operationId)
+            )
+            val currentPayload = if (current.moveToFirst()) current.getString(0) else null
+            current.close()
+            val changedWhileInFlight = sentPayloadJson != null &&
+                currentPayload != null && currentPayload != sentPayloadJson
+
             val values = ContentValues().apply {
-                put("state", "synced")
-                putNull("last_error")
-                put("next_attempt_at", 0)
+                if (changedWhileInFlight) {
+                    // A newer local edit was coalesced while the old payload was in flight.
+                    // Preserve it as a fresh operation based on the version just accepted.
+                    put("operation_id", UUID.randomUUID().toString())
+                    put("expected_version", serverVersion)
+                    put("state", "pending")
+                    put("attempt_count", 0)
+                    put("next_attempt_at", 0L)
+                    putNull("last_error")
+                } else {
+                    put("state", "synced")
+                    putNull("last_error")
+                    put("next_attempt_at", 0)
+                }
             }
             db.update("sync_outbox", values, "operation_id = ?", arrayOf(operationId))
             val mapping = ContentValues().apply {
@@ -435,16 +707,307 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
     }
 
-    fun getSyncCursor(): String {
-        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = 'pull_cursor' LIMIT 1", null)
+    fun getSyncCursor(scope: String): String {
+        val key = "pull_cursor_" + scope
+        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = ? LIMIT 1", arrayOf(key))
         val value = if (c.moveToFirst()) c.getString(0) else ""
         c.close()
         return value ?: ""
     }
 
-    fun saveSyncCursor(cursor: String) {
+    private fun recalculateSyncedClientBalance(db: SQLiteDatabase, clientId: String) {
+        val c = db.rawQuery("SELECT name, is_supplier, sync_opening_bal_uzs, sync_opening_bal_usd, sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(clientId))
+        if (!c.moveToFirst()) { c.close(); return }
+        val name = c.getString(0) ?: ""
+        val supplier = c.getInt(1)
+        val openingUzs = c.getLong(2)
+        val openingUsd = c.getDouble(3)
+        val initialized = c.getInt(4) == 1
+        c.close()
+        if (!initialized) return
+        val totals = db.rawQuery("""
+            SELECT
+              COALESCE(SUM(CASE WHEN currency = 'UZS' THEN CASE WHEN kind = 'Chiqim' THEN -ABS(amount) ELSE ABS(amount) END ELSE 0 END), 0),
+              COALESCE(SUM(CASE WHEN currency = 'USD' THEN CASE WHEN kind = 'Chiqim' THEN -ABS(amount) ELSE ABS(amount) END ELSE 0 END), 0)
+            FROM transactions WHERE person_name = ? AND is_supplier = ?
+        """.trimIndent(), arrayOf(name, supplier.toString()))
+        val hasTotals = totals.moveToFirst()
+        val txUzs = if (hasTotals) totals.getLong(0) else 0L
+        val txUsd = if (hasTotals) totals.getDouble(1) else 0.0
+        totals.close()
+        db.execSQL("UPDATE clients SET bal_uzs = ?, bal_usd = ? WHERE id = ?",
+            arrayOf<Any>(openingUzs + txUzs, openingUsd + txUsd, clientId))
+    }
+
+    fun reconcileSyncedClientBalances() {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            val ids = mutableListOf<String>()
+            val c = db.rawQuery("SELECT id FROM clients WHERE sync_balance_initialized = 1", null)
+            while (c.moveToNext()) ids.add(c.getString(0))
+            c.close()
+            ids.forEach { recalculateSyncedClientBalance(db, it) }
+        }
+        onDataChangedCallback?.invoke()
+    }
+
+    fun applyRemoteSyncChanges(changes: JSONArray) {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            // Apply customer profiles before financial transactions, even if a server
+            // response is unexpectedly ordered differently.
+            val orderedChanges = (0 until changes.length())
+                .mapNotNull { changes.optJSONObject(it) }
+                .sortedBy { change ->
+                    when (change.optString("entity_type")) {
+                        "client" -> 0
+                        "product" -> 1
+                        "transaction" -> 2
+                        "cash_entry" -> 3
+                        else -> 4
+                    }
+                }
+            for (change in orderedChanges) {
+                val entityType = change.optString("entity_type")
+                if (entityType !in setOf("client", "product", "transaction", "cash_entry")) continue
+                val remoteId = change.optString("local_id")
+                if (remoteId.isBlank()) continue
+                val version = change.optInt("version", 0)
+                val payload = change.optJSONObject("payload") ?: JSONObject()
+                val identityCursor = db.rawQuery(
+                    "SELECT local_row_id FROM sync_local_identity WHERE entity_type = ? AND sync_local_id = ? LIMIT 1",
+                    arrayOf(entityType, remoteId)
+                )
+                val mappedLocalId = if (identityCursor.moveToFirst()) identityCursor.getString(0) else null
+                identityCursor.close()
+
+                if (change.optBoolean("is_deleted", false)) {
+                    if (!mappedLocalId.isNullOrBlank()) {
+                        when (entityType) {
+                            "client" -> db.update("clients", ContentValues().apply { put("folder", "Arxiv") },
+                                "id = ?", arrayOf(mappedLocalId))
+                            "product" -> db.delete("products", "id = ?", arrayOf(mappedLocalId))
+                        }
+                        // Keep the client identity mapping when archived: a later restore
+                        // must reactivate the same local row rather than creating a duplicate.
+                        if (entityType == "product") {
+                            db.delete("sync_local_identity", "entity_type = ? AND local_row_id = ?", arrayOf(entityType, mappedLocalId))
+                        }
+                    }
+                } else when (entityType) {
+                    "client" -> {
+                        val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
+                        val openingUzs = opening.optDouble("UZS", 0.0).toLong()
+                        val openingUsd = opening.optDouble("USD", 0.0)
+                        // Match an existing legacy customer when its sync UUID mapping
+                        // has not yet been created on this phone. This lets incoming
+                        // cashier transactions attach to the owner's existing customer.
+                        val localMatchId = mappedLocalId ?: run {
+                            val match = db.rawQuery(
+                                "SELECT id FROM clients WHERE name = ? AND phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                                arrayOf(payload.optString("name"), payload.optString("phone"), if (payload.optBoolean("is_supplier")) "1" else "0")
+                            )
+                            val found = if (match.moveToFirst()) match.getString(0) else null
+                            match.close()
+                            found
+                        }
+                        val isNewClient = localMatchId.isNullOrBlank()
+                        val baselineInitialized = if (isNewClient) false else {
+                            val baseline = db.rawQuery("SELECT sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(localMatchId))
+                            val initialized = baseline.moveToFirst() && baseline.getInt(0) == 1
+                            baseline.close()
+                            initialized
+                        }
+                        val values = ContentValues().apply {
+                            put("name", payload.optString("name"))
+                            put("phone", payload.optString("phone"))
+                            put("address", payload.optString("address"))
+                            put("folder", payload.optString("folder", "Barchasi"))
+                            put("due_date", payload.optString("due_date"))
+                            put("is_supplier", if (payload.optBoolean("is_supplier")) 1 else 0)
+                            put("created_at", nowStr())
+                            // Empty means "unchanged" for an initialized row, but an older
+                            // upgraded row must initialize to zero if the server has no opening.
+                            if (isNewClient || !baselineInitialized || opening.has("UZS")) put("sync_opening_bal_uzs", openingUzs)
+                            if (isNewClient || !baselineInitialized || opening.has("USD")) put("sync_opening_bal_usd", openingUsd)
+                            if (isNewClient || !baselineInitialized || opening.length() > 0) put("sync_balance_initialized", 1)
+                        }
+                        val localId = if (isNewClient) {
+                            values.put("bal_uzs", openingUzs)
+                            values.put("bal_usd", openingUsd)
+                            if (!values.containsKey("sync_balance_initialized")) values.put("sync_balance_initialized", 1)
+                            db.insertOrThrow("clients", null, values).toString()
+                        } else {
+                            db.update("clients", values, "id = ?", arrayOf(localMatchId))
+                            localMatchId!!
+                        }
+                        recalculateSyncedClientBalance(db, localId)
+                        db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                            put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                        }, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                    "product" -> {
+                        val values = ContentValues().apply {
+                            put("name", payload.optString("name"))
+                            put("barcode", payload.optString("barcode"))
+                            put("qty", payload.optDouble("quantity", 0.0))
+                            put("unit", payload.optString("unit", "dona"))
+                            put("cost_price", payload.optDouble("cost_price", 0.0))
+                            put("sale_price", payload.optDouble("sale_price", 0.0))
+                            put("currency", payload.optString("currency", "UZS"))
+                            put("supplier", payload.optString("supplier"))
+                        }
+                        val localId = if (mappedLocalId.isNullOrBlank()) db.insertOrThrow("products", null, values).toString()
+                            else { db.update("products", values, "id = ?", arrayOf(mappedLocalId)); mappedLocalId }
+                        db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                            put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                        }, SQLiteDatabase.CONFLICT_REPLACE)
+                    }
+                    "transaction" -> {
+                        // A pull can encounter an existing identity mapping whose local row
+                        // was removed by an older app build, or whose mapping stores tx_id
+                        // instead of SQLite id. Resolve the actual row before deciding to skip.
+                        val clientSyncId = payload.optString("client_local_id")
+                        val personName = payload.optString("person_name_snapshot", payload.optString("person_name"))
+                        val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone"))
+                        val isSupplier = payload.optBoolean("is_supplier")
+
+                        val clientIdentity = db.rawQuery(
+                            "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
+                            arrayOf(clientSyncId)
+                        )
+                        var localClientId = if (clientIdentity.moveToFirst()) clientIdentity.getString(0) else null
+                        clientIdentity.close()
+
+                        if (!localClientId.isNullOrBlank()) {
+                            val exists = db.rawQuery("SELECT 1 FROM clients WHERE id = ? LIMIT 1", arrayOf(localClientId))
+                            val valid = exists.moveToFirst()
+                            exists.close()
+                            if (!valid) localClientId = null
+                        }
+
+                        if (localClientId.isNullOrBlank()) {
+                            val match = db.rawQuery(
+                                "SELECT id FROM clients WHERE name = ? AND phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                                arrayOf(personName, personPhone, if (isSupplier) "1" else "0")
+                            )
+                            localClientId = if (match.moveToFirst()) match.getString(0) else null
+                            match.close()
+                        }
+
+                        if (localClientId.isNullOrBlank()) {
+                            if (personName.isBlank()) {
+                                throw IllegalStateException("Cannot apply synced transaction $remoteId: customer name is missing")
+                            }
+                            val clientValues = ContentValues().apply {
+                                put("name", personName)
+                                put("phone", personPhone)
+                                put("address", "")
+                                put("folder", "Barchasi")
+                                put("due_date", "")
+                                put("is_supplier", if (isSupplier) 1 else 0)
+                                put("created_at", nowStr())
+                                put("bal_uzs", 0L)
+                                put("bal_usd", 0.0)
+                                put("sync_opening_bal_uzs", 0L)
+                                put("sync_opening_bal_usd", 0.0)
+                                put("sync_balance_initialized", 1)
+                            }
+                            localClientId = db.insertOrThrow("clients", null, clientValues).toString()
+                        }
+
+                        if (!clientSyncId.isNullOrBlank()) {
+                            db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                put("entity_type", "client")
+                                put("local_row_id", localClientId)
+                                put("sync_local_id", clientSyncId)
+                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
+
+                        // Resolve by both mapped SQLite id and stable remote tx_id. Never
+                        // drop an incoming ledger entry merely because an identity map exists.
+                        val existingTx = db.rawQuery(
+                            "SELECT id, tx_id FROM transactions WHERE id = ? OR tx_id = ? OR tx_id = ? LIMIT 1",
+                            arrayOf(mappedLocalId ?: "", remoteId, mappedLocalId ?: "")
+                        )
+                        val existingRowId = if (existingTx.moveToFirst()) existingTx.getString(0) else null
+                        existingTx.close()
+
+                        if (!existingRowId.isNullOrBlank()) {
+                            val remoteStatus = payload.optString("status")
+                            if (remoteStatus.isNotBlank()) {
+                                db.update("transactions", ContentValues().apply { put("status", remoteStatus) },
+                                    "id = ?", arrayOf(existingRowId))
+                            }
+                            if (mappedLocalId.isNullOrBlank()) {
+                                db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                    put("entity_type", entityType)
+                                    put("local_row_id", existingRowId)
+                                    put("sync_local_id", remoteId)
+                                }, SQLiteDatabase.CONFLICT_REPLACE)
+                            }
+                        } else {
+                            val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
+                            val values = ContentValues().apply {
+                                put("tx_id", remoteId)
+                                put("kind", localKind)
+                                put("person_name", personName)
+                                put("person_phone", personPhone)
+                                put("amount", payload.optDouble("amount", 0.0).toLong())
+                                put("currency", payload.optString("currency", "UZS"))
+                                put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
+                                put("due_date", payload.optString("due_date", ""))
+                                put("note", payload.optString("note", ""))
+                                put("status", payload.optString("status", "Faol"))
+                                put("is_supplier", if (isSupplier) 1 else 0)
+                            }
+                            val localRowId = db.insertOrThrow("transactions", null, values).toString()
+                            db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                put("entity_type", entityType)
+                                put("local_row_id", localRowId)
+                                put("sync_local_id", remoteId)
+                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
+
+                        // Recompute even for an already-mapped row. The previous path only
+                        // recalculated after inserts, leaving owner balances stale on updates.
+                        recalculateSyncedClientBalance(db, localClientId!!)
+                    }
+                    "cash_entry" -> {
+                        if (mappedLocalId.isNullOrBlank()) {
+                            val values = ContentValues().apply {
+                                put("type", if (payload.optString("direction") == "out") "Chiqim" else "Kirim")
+                                put("category", payload.optString("category", "Kassa"))
+                                put("amount", payload.optDouble("amount", 0.0).toLong())
+                                put("currency", payload.optString("currency", "UZS"))
+                                put("pay_type", payload.optString("payment_type", "cash"))
+                                put("date", payload.optString("date", payload.optString("occurred_at", nowStr())))
+                                put("note", payload.optString("note", ""))
+                                put("creator", payload.optString("creator_label", "Sinxronlangan"))
+                            }
+                            val localId = db.insertOrThrow("kassa", null, values).toString()
+                            db.insertWithOnConflict("sync_local_identity", null, ContentValues().apply {
+                                put("entity_type", entityType); put("local_row_id", localId); put("sync_local_id", remoteId)
+                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
+                    }
+                }
+
+                db.insertWithOnConflict("sync_entity_map", null, ContentValues().apply {
+                    put("entity_type", entityType)
+                    put("entity_local_id", remoteId)
+                    putNull("server_entity_id")
+                    put("server_version", version)
+                    put("updated_at", nowStr())
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+        }
+        onDataChangedCallback?.invoke()
+    }
+
+    fun saveSyncCursor(scope: String, cursor: String) {
         val values = ContentValues().apply {
-            put("key", "pull_cursor")
+            put("key", "pull_cursor_" + scope)
             put("value", cursor)
             put("updated_at", nowStr())
         }
@@ -523,7 +1086,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (triggerAutoBackup) onDataChangedCallback?.invoke()
 }
 
-    fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean) {
+    fun insertTxDirect(txId: String, kind: String, personName: String, personPhone: String, amount: Long, currency: String, date: String, dueDate: String, note: String, status: String, isSupplier: Boolean, enqueueForSync: Boolean = true, smsEnabled: Boolean = true) {
         val supFlag = if (isSupplier) 1 else 0
         val db = writableDatabase
         inDatabaseTransaction(db) {
@@ -531,7 +1094,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             arrayOf<Any>(txId, kind, personName, personPhone, Math.abs(amount), currency, date.ifEmpty { nowStr() }, dueDate, note, status.ifEmpty { "Faol" }, supFlag)
         )
-        enqueueTransactionSync(db, txId)
+        if (enqueueForSync) enqueueTransactionSync(db, txId, smsEnabled = smsEnabled)
     
         }
 }
@@ -565,14 +1128,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             )
         }
         c.close()
-        val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
-        if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
-        savedClient.close()
-
         if (amount > 0) {
             val prefix = if (isSupplier) "ST-" else "D-"
             val txId = prefix + (100000 + Random().nextInt(900000))
-            insertTxDirect(txId, kind, cleanName, phone.trim(), amount, currency, exactTime, dueDate, note, "Faol", isSupplier)
+            // Insert the financial row first, but enqueue it only after the client
+            // snapshot. This keeps opening_balances = current balance - ledger net,
+            // so this new debt/payment is not counted twice on other phones.
+            insertTxDirect(txId, kind, cleanName, phone.trim(), amount, currency, exactTime, dueDate, note, "Faol", isSupplier, enqueueForSync = false)
+            val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
+            if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+            savedClient.close()
+            enqueueTransactionSync(db, txId)
             if (kind == "Kirim") {
                 val catName = if (isSupplier) "Ta'minotchi kirimi: $cleanName" else "Qarz to'lovi: $cleanName"
                 writableDatabase.execSQL(
@@ -585,6 +1151,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     .put("currency", currency).put("payment_type", "Naqd").put("date", exactTime)
                     .put("note", note).put("creator_label", "Avto"))
             }
+        } else {
+            // Profile-only edits still need to reach the shared store.
+            val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
+            if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+            savedClient.close()
         }
 
         }
@@ -660,7 +1231,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         date: String,
         dueDate: String,
         status: String,
-        isSupplier: Boolean
+        isSupplier: Boolean,
+        smsEnabled: Boolean = true
     ) {
         val cleanName = personName.trim()
         if (cleanName.isEmpty()) return
@@ -688,7 +1260,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("is_supplier", supFlag)
         }
         db.insert("transactions", null, cv)
-        enqueueTransactionSync(db, finalTxId)
+        enqueueTransactionSync(db, finalTxId, smsEnabled = smsEnabled)
     
         }
 }
@@ -718,31 +1290,94 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 }
 
     fun deletePersonFromRegistryCompletely(personName: String, isSupplier: Boolean) {
+        // Financial history is an audit ledger. Never physically delete it from one phone.
+        // Archive the customer profile and propagate that state to every paired device.
         val db = writableDatabase
         val supFlag = if (isSupplier) 1 else 0
-        db.execSQL(
-            "DELETE FROM transactions WHERE person_name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
-        db.execSQL(
-            "DELETE FROM clients WHERE name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
+        inDatabaseTransaction(db) {
+            db.execSQL(
+                "UPDATE clients SET folder = 'Arxiv' WHERE name = ? AND is_supplier = ?",
+                arrayOf<Any>(personName, supFlag)
+            )
+            val client = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, supFlag.toString())
+            )
+            if (client.moveToFirst()) enqueueClientSync(db, client.getLong(0))
+            client.close()
+        }
         onDataChangedCallback?.invoke()
     }
 
     fun wipePersonHistoryCompletely(personName: String, isSupplier: Boolean) {
         val db = writableDatabase
         val supFlag = if (isSupplier) 1 else 0
-        // Mijozning o'zini o'chirmasdan balansini 0 qilamiz va barcha kirim/chiqim/o'chirilgan tarixini tozalaymiz
-        db.execSQL(
-            "UPDATE clients SET bal_uzs = 0, bal_usd = 0, due_date = '' WHERE name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
-        db.execSQL(
-            "DELETE FROM transactions WHERE person_name = ? AND is_supplier = ?",
-            arrayOf<Any>(personName, supFlag)
-        )
+        val closedAt = nowStr()
+        inDatabaseTransaction(db) {
+            val clientCursor = db.rawQuery(
+                "SELECT id, phone, bal_uzs, bal_usd, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, supFlag.toString())
+            )
+            if (!clientCursor.moveToFirst()) {
+                clientCursor.close()
+                return@inDatabaseTransaction
+            }
+            val clientId = clientCursor.getLong(0)
+            val phone = clientCursor.getString(1) ?: ""
+            val balanceUzs = clientCursor.getLong(2)
+            val balanceUsd = clientCursor.getDouble(3).toLong()
+            val isSyncedBalance = clientCursor.getInt(4) == 1
+            clientCursor.close()
+
+            // Clear the due-date profile field before its first queued snapshot.
+            db.execSQL("UPDATE clients SET due_date = '' WHERE id = ?", arrayOf<Any>(clientId))
+            // Queue the customer profile first so all transaction operations can resolve it.
+            enqueueClientSync(db, clientId)
+
+            // Close the old rows on the server as well. They remain in the audit history.
+            val activeTx = db.rawQuery(
+                "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND status = 'Faol'",
+                arrayOf(personName, supFlag.toString())
+            )
+            val txIds = mutableListOf<String>()
+            while (activeTx.moveToNext()) activeTx.getString(0)?.takeIf { it.isNotBlank() }?.let(txIds::add)
+            activeTx.close()
+            val closedStatus = "To'liq yopildi ($closedAt)"
+            txIds.forEach { txId ->
+                db.execSQL("UPDATE transactions SET status = ? WHERE tx_id = ?", arrayOf<Any>(closedStatus, txId))
+                enqueueTransactionSync(db, txId, smsEnabled = false)
+            }
+
+            // A compensating ledger entry brings each currency balance to zero.
+            // Negative balance means the customer owes the shop (Kirim/payment closes it).
+            fun addSettlement(balance: Long, currency: String) {
+                if (balance == 0L) return
+                val amount = if (balance == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(balance)
+                val kind = if (balance < 0L) "Kirim" else "Chiqim"
+                val txId = "QF-SETTLE-${UUID.randomUUID()}"
+                db.execSQL(
+                    "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
+                    arrayOf<Any>(txId, kind, personName, phone, amount, currency, closedAt,
+                        "Barcha qarzlarni yopish ($currency)", "To'liq yopildi", supFlag)
+                )
+                enqueueTransactionSync(db, txId, smsEnabled = false)
+
+                // Mirror both directions in the cash ledger. A positive customer
+                // balance is settled as an outgoing cash movement, not just a transaction.
+                val category = if (isSupplier) "Ta'minotchi to'liq yopildi: $personName" else "Qarz to'liq yopildi: $personName"
+                db.execSQL(
+                    "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
+                    arrayOf<Any>(kind, category, amount, currency, closedAt, "Barcha qarzlarni yopish")
+                )
+                val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+                enqueueCashEntrySync(db, cashId)
+            }
+            addSettlement(balanceUzs, "UZS")
+            addSettlement(balanceUsd, "USD")
+
+            db.execSQL("UPDATE clients SET bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
+            if (isSyncedBalance) recalculateSyncedClientBalance(db, clientId.toString())
+        }
         onDataChangedCallback?.invoke()
     }
 
@@ -807,34 +1442,59 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (tx.status.startsWith("O'chirildi")) return
         val db = writableDatabase
         val delTime = nowStr()
-        val newStatus = "O'chirildi / Yopildi ($delTime)"
-        db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
-        if (tx.kind == "Chiqim") {
-            val payPrefix = if (tx.isSupplier) "ST-PAY-" else "D-PAY-"
-            val payTxId = payPrefix + (100000 + Random().nextInt(900000))
-            insertTxDirect(payTxId, "Kirim", tx.personName, tx.personPhone, tx.amount, tx.currency, delTime, tx.dueDate, "Yopilgan qarz kirimi (${tx.txId})", "Faol", tx.isSupplier)
-            val catName = if (tx.isSupplier) "Ta'minotchi yopilgan kirim: ${tx.personName}" else "Xaridor yopilgan qarz: ${tx.personName}"
-            db.execSQL(
-                "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
-                arrayOf<Any>(catName, Math.abs(tx.amount), tx.currency, delTime, "Qarz yopildi")
+        inDatabaseTransaction(db) {
+            val clientForSync = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(tx.personName, if (tx.isSupplier) "1" else "0")
             )
-        }
+            if (clientForSync.moveToFirst()) enqueueClientSync(db, clientForSync.getLong(0))
+            clientForSync.close()
 
-        val supFlag = if (tx.isSupplier) 1 else 0
-        val c = db.rawQuery("SELECT id, bal_usd, bal_uzs FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(tx.personName, supFlag.toString()))
-        if (c.moveToFirst()) {
-            val clientId = c.getInt(0)
-            val curUsd = c.getDouble(1)
-            val curUzs = c.getLong(2)
-            // Agar oldin Chiqim (qarz) bo'lgan bo'lsa, o'chirilganda balansga +amount qaytadi
-            val revertDelta = if (tx.kind == "Chiqim") tx.amount else -tx.amount
-            if (tx.currency == "USD") {
-                db.execSQL("UPDATE clients SET bal_usd = ? WHERE id = ?", arrayOf<Any>(curUsd + revertDelta, clientId))
-            } else {
-                db.execSQL("UPDATE clients SET bal_uzs = ? WHERE id = ?", arrayOf<Any>(curUzs + revertDelta, clientId))
+            val newStatus = "O'chirildi ($delTime)"
+            db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
+            if (tx.txId.isNotBlank()) enqueueTransactionSync(db, tx.txId, smsEnabled = false)
+
+            // Never erase a financial row: append the exact opposite entry.
+            val reverseKind = if (tx.kind == "Chiqim") "Kirim" else "Chiqim"
+            val reverseTxId = "QF-REV-${UUID.randomUUID()}"
+            db.execSQL(
+                "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Faol', ?)",
+                arrayOf<Any>(reverseTxId, reverseKind, tx.personName, tx.personPhone,
+                    Math.abs(tx.amount), tx.currency, delTime, tx.dueDate,
+                    "Bekor qilish: ${tx.txId}", if (tx.isSupplier) 1 else 0)
+            )
+            enqueueTransactionSync(db, reverseTxId, smsEnabled = false)
+
+            val cashType = if (reverseKind == "Kirim") "Kirim" else "Chiqim"
+            val category = if (tx.isSupplier) "Ta'minotchi operatsiyasi bekor qilindi: ${tx.personName}"
+                else "Qarz operatsiyasi bekor qilindi: ${tx.personName}"
+            db.execSQL(
+                "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
+                arrayOf<Any>(cashType, category, Math.abs(tx.amount), tx.currency, delTime, "Bekor qilish: ${tx.txId}")
+            )
+            val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+            enqueueCashEntrySync(db, cashId)
+
+            val client = db.rawQuery(
+                "SELECT id, bal_usd, bal_uzs, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(tx.personName, if (tx.isSupplier) "1" else "0")
+            )
+            if (client.moveToFirst()) {
+                val clientId = client.getLong(0)
+                val initialized = client.getInt(3) == 1
+                if (initialized) {
+                    recalculateSyncedClientBalance(db, clientId.toString())
+                } else {
+                    val delta = if (reverseKind == "Kirim") Math.abs(tx.amount) else -Math.abs(tx.amount)
+                    if (tx.currency == "USD") {
+                        db.execSQL("UPDATE clients SET bal_usd = bal_usd + ? WHERE id = ?", arrayOf<Any>(delta, clientId))
+                    } else {
+                        db.execSQL("UPDATE clients SET bal_uzs = bal_uzs + ? WHERE id = ?", arrayOf<Any>(delta, clientId))
+                    }
+                }
             }
+            client.close()
         }
-        c.close()
         onDataChangedCallback?.invoke()
     }
 
@@ -1019,7 +1679,29 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 }
 
 class MainActivity : AppCompatActivity() {
+    private val v25ForegroundSyncHandler = Handler(Looper.getMainLooper())
+    private val v25ForegroundSyncPoll = object : Runnable {
+        override fun run() {
+            val session = V25SessionStore(this@MainActivity).load()
+            if (session != null) {
+                // WorkManager applies server changes on its own database instance. Observe
+                // its durable marker here so an already-open owner screen redraws from SQLite.
+                val scope = session.storeId + "_" + session.userId
+                val appliedAt = getSharedPreferences("qarzfy_v25_sync_state", Context.MODE_PRIVATE)
+                    .getLong("last_pull_applied_$scope", 0L)
+                if (appliedAt > lastUiAppliedSyncAt) {
+                    lastUiAppliedSyncAt = appliedAt
+                    if (isLoggedIn && isPinUnlockedThisSession && ::rootLayout.isInitialized) {
+                        runOnUiThread { renderMainWorkspace() }
+                    }
+                }
+                V25SyncScheduler.kick(this@MainActivity)
+                v25ForegroundSyncHandler.postDelayed(this, 30_000L)
+            }
+        }
+    }
     private var isRemoteSyncRunning = false
+    private var lastUiAppliedSyncAt = 0L
     private val remoteAdminBaseUrl = "https://hasanjaylovov.pythonanywhere.com"
     private var lastBackgroundTimestampMs = 0L
     private var autoLockTimeoutSeconds = 30L
@@ -1153,6 +1835,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        v25ForegroundSyncHandler.removeCallbacks(v25ForegroundSyncPoll)
         lastBackgroundTimestampMs = System.currentTimeMillis()
         lastInteractionTimeMs = System.currentTimeMillis()
         CoroutineScope(Dispatchers.IO).launch {
@@ -1178,6 +1861,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (V25SessionStore(this).load() != null) {
+            v25ForegroundSyncHandler.removeCallbacks(v25ForegroundSyncPoll)
+            v25ForegroundSyncHandler.postDelayed(v25ForegroundSyncPoll, 30_000L)
+        }
         if (!SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
             OwnerPhoneSmsScheduler.start(this)
         }
@@ -1225,9 +1912,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadPrefsAndRestoreSession() {
-        // Foydalanuvchi v12.0 da Login ekranini aniq ko'rishi uchun v12_auth_done flagini tekshiramiz
-        val v12AuthDone = prefs.getBoolean("v12_auth_done", false)
-        isLoggedIn = v12AuthDone && prefs.getBoolean("is_logged_in", false)
+        // V25 server session is the only accepted login state; legacy local flags are not authentication.
+        isLoggedIn = V25SessionStore(this).load() != null
         userPhone = prefs.getString("user_phone", "") ?: ""
         userPassword = prefs.getString("user_password", "") ?: ""
         storeId = prefs.getString("store_id", "QF-101") ?: "QF-101"
@@ -1284,17 +1970,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted && !SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
+                OwnerPhoneSmsScheduler.start(this)
+                Toast.makeText(this, "SMS ruxsati berildi. Navbatdagi xabarlar yuborish uchun tekshiriladi.", Toast.LENGTH_LONG).show()
+            } else if (!granted) {
+                Toast.makeText(this, "SMS yuborish uchun SEND_SMS ruxsati zarur.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun performLogout() {
         AlertDialog.Builder(this)
             .setTitle("🚪 Hisobdan chiqish")
             .setMessage("Haqiqatan ham hisobingizdan chiqmoqchimisiz?\n\nBarcha ma'lumotlaringiz Download/QarzFy papkasida va dastur xotirasida 100% saqlanib qoladi!")
             .setPositiveButton("Chiqish") { _, _ ->
-                prefs.edit().putBoolean("is_logged_in", false).commit()
-                isLoggedIn = false
-                isLeftEdgeOpen = false
-                isRightEdgeOpen = false
-                Toast.makeText(this, "Hisobdan chiqildi!", Toast.LENGTH_SHORT).show()
-                renderOnboardingAndLogin()
+                CoroutineScope(Dispatchers.Main).launch {
+                    try { withContext(Dispatchers.IO) { V25AuthRepository(this@MainActivity).signOut() } }
+                    catch (_: Throwable) { V25SessionStore(this@MainActivity).clear(); V25SyncScheduler.stop(this@MainActivity) }
+                    prefs.edit().putBoolean("is_logged_in", false).putBoolean("v12_auth_done", false).commit()
+                    isLoggedIn = false
+                    isLeftEdgeOpen = false
+                    isRightEdgeOpen = false
+                    Toast.makeText(this@MainActivity, "Hisobdan chiqildi!", Toast.LENGTH_SHORT).show()
+                    renderOnboardingAndLogin()
+                }
             }
             .setNegativeButton("Bekor qilish", null)
             .show()
@@ -1341,6 +2049,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkDueDatesAndSendAutoSmsForClientsAndSuppliers() {
+        val smsSession = V25SessionStore(this).load()
+        val smsPrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        if (smsSession?.role.equals("cashier", ignoreCase = true) || smsPrefs.getBoolean("is_cashier_device", false)) {
+            android.util.Log.i("QarzFySms", "Skipped cashier-side due-date SMS; owner phone is responsible")
+            return
+        }
         val todayTag = SimpleDateFormat("dd.MM.yyyy", Locale.getDefault()).format(Date())
         val lastSentDay = prefs.getString("last_due_auto_sms_day", "") ?: ""
         if (lastSentDay == todayTag) return // Kuniga 1 marta avtomatik yuboradi
@@ -1635,10 +2349,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // When this device is signed into V25, the debt operation is queued for the
-        // owner's gateway phone. Avoid sending a second copy from the cashier's SIM.
-        val ownerPhoneGatewayWillSend = kind == "Chiqim" && V25SessionStore(this).load() != null
-        if (isAutoSmsEnabled && !ownerPhoneGatewayWillSend) {
+        // A cashier device must never send SMS from its own SIM. Keep this guard
+        // durable even if a transient API/auth error clears the V25 session.
+        val smsSession = V25SessionStore(this).load()
+        val smsDevicePrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        val isCashierDevice = smsSession?.role.equals("cashier", ignoreCase = true) ||
+            (smsSession == null && smsDevicePrefs.getBoolean("is_cashier_device", false))
+        val ownerGatewayConnected = !SmsGatewayTokenStore(this).loadToken().isNullOrBlank()
+        if (isAutoSmsEnabled && !isCashierDevice && !ownerGatewayConnected) {
             sendAutoSms(phone, smsText)
         }
         if (isAutoVoiceCallEnabled && (kind == "Chiqim" || kind == "Eslatma")) {
@@ -1646,10 +2364,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendAutoSms(phoneNumber: String, message: String) {
+    private fun sendAutoSms(phoneNumber: String, message: String): Boolean {
+        val smsSession = V25SessionStore(this).load()
+        val smsDevicePrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        val isCashierDevice = smsSession?.role.equals("cashier", ignoreCase = true) ||
+            smsDevicePrefs.getBoolean("is_cashier_device", false)
+        if (isCashierDevice) {
+            android.util.Log.w("QarzFySms", "Blocked local SIM SMS on cashier device; owner gateway is responsible")
+            return false
+        }
         val targetPhone = normalizeUzPhone(phoneNumber)
-        if (targetPhone.length < 9) return
-        try {
+        if (targetPhone.length < 9) return false
+        return try {
             val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 getSystemService(SmsManager::class.java) ?: SmsManager.getDefault()
             } else {
@@ -1657,17 +2383,12 @@ class MainActivity : AppCompatActivity() {
                 SmsManager.getDefault()
             }
             val parts = smsManager.divideMessage(message)
-            if (parts.size > 1) {
-                smsManager.sendMultipartTextMessage(targetPhone, null, parts, null, null)
-            } else {
-                smsManager.sendTextMessage(targetPhone, null, message, null, null)
-            }
-        } catch (_: Exception) {
-            try {
-                @Suppress("DEPRECATION")
-                val fallbackSms = SmsManager.getDefault()
-                fallbackSms.sendTextMessage(targetPhone, null, message, null, null)
-            } catch (_: Exception) {}
+            if (parts.size > 1) smsManager.sendMultipartTextMessage(targetPhone, null, parts, null, null)
+            else smsManager.sendTextMessage(targetPhone, null, message, null, null)
+            true
+        } catch (error: Exception) {
+            android.util.Log.e("QarzFySms", "SMS send failed", error)
+            false
         }
     }
 
@@ -2498,7 +3219,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 22, 24, 140)
+            setPadding(20, 18, 20, 120)
         }
 
         // Yuqori Bar: "Asosiy / Umumiy ma'lumotlar" + 🔔 + 👤
@@ -2508,10 +3229,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 18 }
         }
         val menuAvatar = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(86, 86).apply { rightMargin = 14 }
+            layoutParams = LinearLayout.LayoutParams(52, 52).apply { rightMargin = 12 }
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(R.drawable.ic_qarzdaftar_logo)
-                layoutParams = FrameLayout.LayoutParams(86, 86, Gravity.CENTER)
+                layoutParams = FrameLayout.LayoutParams(52, 52, Gravity.CENTER)
             })
             setOnClickListener { showSideNavigationDrawerSheet() }
         }
@@ -2523,7 +3244,7 @@ class MainActivity : AppCompatActivity() {
         titleCol.addView(TextView(this).apply {
             text = "Asosiy"
             setTextColor(Color.parseColor("#0F172A"))
-            textSize = 21f
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
         })
         titleCol.addView(TextView(this).apply {
@@ -2538,7 +3259,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             background = glossyRoundBtnBg("#FFFFFF", "#E2E8F8")
             elevation = 3f
-            layoutParams = LinearLayout.LayoutParams(80, 80).apply { rightMargin = 10 }
+            layoutParams = LinearLayout.LayoutParams(44, 44).apply { rightMargin = 8 }
             setOnClickListener { showNotificationsSheet() }
         }
         val profQuickBtn = TextView(this).apply {
@@ -2547,7 +3268,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 15f
             background = glossyRoundBtnBg("#FFFFFF", "#E2E8F8")
             elevation = 3f
-            layoutParams = LinearLayout.LayoutParams(80, 80)
+            layoutParams = LinearLayout.LayoutParams(44, 44)
             setOnClickListener { currentBottomTab = 4; renderMainWorkspace() }
         }
 
@@ -2567,7 +3288,7 @@ class MainActivity : AppCompatActivity() {
         val heroCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = glossyPurpleGrad(34f)
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Color.parseColor("#123C46"), Color.parseColor("#087F70"))).apply { cornerRadius = 26f }
             elevation = 10f
             setPadding(28, 28, 28, 28)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 16 }
@@ -2585,7 +3306,7 @@ class MainActivity : AppCompatActivity() {
         heroLeft.addView(TextView(this).apply {
             text = formatMoney(totalDebtUzs, "so'm")
             setTextColor(Color.WHITE)
-            textSize = 23f
+            textSize = 22f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 6, 0, 4)
         })
@@ -2602,7 +3323,7 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = 24f
                 setColor(Color.parseColor("#33FFFFFF"))
             }
-            layoutParams = LinearLayout.LayoutParams(96, 96)
+            layoutParams = LinearLayout.LayoutParams(64, 64)
         }
         heroCard.addView(heroLeft)
         heroCard.addView(heroRightIcon)
@@ -2617,11 +3338,11 @@ class MainActivity : AppCompatActivity() {
         val redPastelBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                cornerRadius = 28f
+                cornerRadius = 20f
                 setColor(Color.parseColor("#FFF0F0"))
                 setStroke(2, Color.parseColor("#FECDD3"))
             }
-            setPadding(24, 20, 24, 20)
+            setPadding(16, 16, 16, 16)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = 8 }
             setOnClickListener { currentSortMode = "Summa"; renderMainWorkspace() }
         }
@@ -2681,7 +3402,7 @@ class MainActivity : AppCompatActivity() {
         // Bo'lim tablari: Mijozlar | Ta'minotchilar | Xodimlar
         val tabsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = glossyCard("#FFFFFF", "#E2E8F8", 28f)
+            background = glossyCard("#FFFFFF", "#E8EEF2", 20f)
             setPadding(6, 6, 6, 6)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 14 }
         }
@@ -3579,9 +4300,9 @@ class MainActivity : AppCompatActivity() {
                     "Joriy qarzingiz: 0 so'm."
                 }
                 val smsMsg = "Hurmatli $newNm, ${storeTitleWithAblativeSuffix()} mijoz ma'lumotlaringiz yangilandi. $balText"
-                sendAutoSms(newPh, smsMsg)
+                val smsSent = sendAutoSms(newPh, smsMsg)
 
-                Toast.makeText(this@MainActivity, "✅ Mijoz ma'lumotlari saqlandi va $newPh raqamiga SMS yuborildi!", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, if (smsSent) "✅ Mijoz ma'lumotlari saqlandi va SMS yuborish so‘rovi yuborildi." else "✅ Mijoz ma'lumotlari saqlandi. SMS asosiy telefondan yuboriladi.", Toast.LENGTH_LONG).show()
                 sheet.dismiss()
                 val updated = db.getPersonByName(newNm, isSupplier) ?: client.copy(name = newNm, phone = newPh)
                 onSaved(updated)
@@ -3622,28 +4343,44 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("🗑 Barcha qarzlarni va tarixni tozalash")
                 .setMessage("${client.name} olgan barcha qarzlar, kirimlar va chiqimlar butunlay o'chirilib, yangi xaridordek bo'm-bo'sh (0 UZS / 0 USD) holatga keltirilsinmi?")
                 .setPositiveButton("✅ Ha, bo'm-bo'sh qilib tozalash") { _, _ ->
-                    if (curUzsAbs > 0L || curUsdAbs > 0L) {
-                        val repAmt = if (curUzsAbs > 0L) curUzsAbs else curUsdAbs
-                        val repCur = if (curUzsAbs > 0L) "UZS" else "USD"
-                        // Avval balansni 0 qilib tarixni butunlay tozalaymiz
-                        db.wipePersonHistoryCompletely(client.name, isSupplier)
-                        triggerBackgroundSmsAndVoiceCall(client.name, client.phone, repAmt, "ToliqYopildi", "Barcha qarzlar yopildi va tozalandi", "", isSupplier, repCur)
-                    } else {
-                        db.wipePersonHistoryCompletely(client.name, isSupplier)
+                    // Keep the entire destructive-looking workflow guarded: SQLite, SMS,
+                    // UI refresh, or dialog callbacks must not terminate the Activity.
+                    try {
+                        if (curUzsAbs > 0L || curUsdAbs > 0L) {
+                            val repAmt = if (curUzsAbs > 0L) curUzsAbs else curUsdAbs
+                            val repCur = if (curUzsAbs > 0L) "UZS" else "USD"
+                            // Ledger closure is committed locally first; history is preserved.
+                            db.wipePersonHistoryCompletely(client.name, isSupplier)
+                            // SMS is best-effort and must never roll back/interrupt debt closure.
+                            try {
+                                triggerBackgroundSmsAndVoiceCall(client.name, client.phone, repAmt,
+                                    "ToliqYopildi", "Barcha qarzlar yopildi va tozalandi", "",
+                                    isSupplier, repCur)
+                            } catch (smsError: Exception) {
+                                Log.e("QarzFyWipe", "Debt closure succeeded but SMS scheduling failed", smsError)
+                            }
+                        } else {
+                            db.wipePersonHistoryCompletely(client.name, isSupplier)
+                        }
+                        Toast.makeText(this, "✅ ${client.name} qarzlari yopildi; moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
+                        dialog.dismiss()
+                        renderMainWorkspace()
+                        val freshClient = db.getPersonByName(client.name, isSupplier)
+                        if (freshClient != null) showPersonFullHistoryAndActionSheet(freshClient, isSupplier)
+                    } catch (wipeError: Exception) {
+                        Log.e("QarzFyWipe", "Full debt closure failed safely for ${client.name}", wipeError)
+                        Toast.makeText(this,
+                            "Xatolik: qarz amali bajarilmadi. Ma'lumotlar saqlangan. Xato: ${wipeError.message ?: "noma'lum"}",
+                            Toast.LENGTH_LONG).show()
                     }
-                    Toast.makeText(this, "✅ ${client.name} tarixi to'liq tozalandi (0 UZS)!", Toast.LENGTH_LONG).show()
-                    dialog.dismiss()
-                    renderMainWorkspace()
-                    val freshClient = db.getPersonByName(client.name, isSupplier)
-                    if (freshClient != null) showPersonFullHistoryAndActionSheet(freshClient, isSupplier)
                 }
-                .setNeutralButton("❌ Ro'yxatdan butunlay o'chirish") { _, _ ->
+                .setNeutralButton("📦 Arxivga o'tkazish") { _, _ ->
                     AlertDialog.Builder(this)
-                        .setTitle("⚠️ Umumiy ro'yxatdan o'chirish")
-                        .setMessage("${client.name} umumiy ro'yxatdan va bazadan butunlay o'chirib tashlansinmi?")
-                        .setPositiveButton("❌ Ha, ro'yxatdan o'chirilsin") { _, _ ->
+                        .setTitle("⚠️ Arxivga o'tkazish")
+                        .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
+                        .setPositiveButton("❌ Ha, Arxivga o'tkazilsin") { _, _ ->
                             db.deletePersonFromRegistryCompletely(client.name, isSupplier)
-                            Toast.makeText(this, "🗑 ${client.name} umumiy ro'yxatdan butunlay o'chirildi!", Toast.LENGTH_LONG).show()
+                            Toast.makeText(this, "📦 ${client.name} Arxivga o'tkazildi. Moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                             dialog.dismiss()
                             renderMainWorkspace()
                         }
@@ -3811,8 +4548,8 @@ class MainActivity : AppCompatActivity() {
             val remUzs = Math.abs(client.balUzs)
             val remUsd = Math.abs(client.balUsd.toLong())
             val msg = "Hurmatli ${client.name}, ${storeTitleWithLocativeSuffix()} qolgan umumiy qarzingiz: ${formatMoney(remUzs, "so'm")}${if (remUsd > 0) " va ${formatMoney(remUsd, "USD")}" else ""}."
-            sendAutoSms(client.phone, msg)
-            Toast.makeText(this, "📩 SMS yuborildi!", Toast.LENGTH_SHORT).show()
+            val sent = sendAutoSms(client.phone, msg)
+            Toast.makeText(this, if (sent) "📩 SMS yuborish so‘rovi yuborildi." else "SMS faqat asosiy telefon SIM-kartasidan yuboriladi.", Toast.LENGTH_SHORT).show()
         })
         actionCirclesRow.addView(contactCircle("✈️", "#0EA5E9") {
             try {
@@ -4211,9 +4948,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Mijozni umumiy ro'yxatdan butunlay o'chirish tugmasi
+        // Mijozni Arxivga o'tkazish tugmasi
         wrap.addView(TextView(this).apply {
-            text = "❌  Mijozni umumiy ro'yxatdan butunlay o'chirish"
+            text = "📦  Mijozni Arxivga o'tkazish"
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#DC2626"))
             textSize = 13.5f
@@ -4227,11 +4964,11 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = 20 }
             setOnClickListener {
                 AlertDialog.Builder(this@MainActivity)
-                    .setTitle("⚠️ Umumiy ro'yxatdan o'chirish")
-                    .setMessage("${client.name} va uning barcha ma'lumotlari umumiy ro'yxatdan butunlay o'chirib tashlansinmi?")
-                    .setPositiveButton("❌ Ha, butunlay o'chirilsin") { _, _ ->
+                    .setTitle("⚠️ Arxivga o'tkazish")
+                    .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
+                    .setPositiveButton("❌ Ha, Arxivga o'tkazilsin") { _, _ ->
                         db.deletePersonFromRegistryCompletely(client.name, isSupplier)
-                        Toast.makeText(this@MainActivity, "🗑 ${client.name} umumiy ro'yxatdan butunlay o'chirildi!", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this@MainActivity, "📦 ${client.name} Arxivga o'tkazildi. Moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                         dialog.dismiss()
                         renderMainWorkspace()
                     }
@@ -4816,22 +5553,99 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSmsGatewayControl(session: V25AuthClient.Session) {
-        if (session.role != "owner") {
+        if (!session.role.equals("owner", ignoreCase = true)) {
             Toast.makeText(this, "Asosiy SMS telefonini faqat do‘kon egasi ulay oladi.", Toast.LENGTH_LONG).show()
             return
         }
         val tokenStore = SmsGatewayTokenStore(this)
-        val connected = !tokenStore.loadToken().isNullOrBlank()
-        val message = if (connected) {
-            "Bu telefon asosiy SMS yuboruvchi sifatida ulangan. Kassirlar kiritgan qarz SMSlari shu SIM-kartadan yuboriladi."
-        } else {
-            "Bu telefon asosiy SMS yuboruvchi bo‘ladi. Internet va SMS ruxsati kerak. Telefon internetga ulanganda navbatdagi xabarlarni avtomatik tekshiradi."
+        CoroutineScope(Dispatchers.Main).launch {
+            val serverConnected = try {
+                withContext(Dispatchers.IO) {
+                    try { V25SmsGatewayClient().status(session.accessToken).optBoolean("active", false) }
+                    catch (error: SmsGatewayApiException) { if (error.statusCode == 404) false else throw error }
+                }
+            } catch (error: Throwable) {
+                Toast.makeText(this@MainActivity, error.message ?: "SMS telefon holatini tekshirib bo‘lmadi", Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            val connected = serverConnected && !tokenStore.loadToken().isNullOrBlank()
+            if (!connected) tokenStore.clear()
+            getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+                .edit().putBoolean("is_cashier_device", false).apply()
+            renderSmsGatewayControl(session, connected)
+        }
+    }
+
+    private fun renderSmsGatewayControl(session: V25AuthClient.Session, connected: Boolean) {
+        val tokenStore = SmsGatewayTokenStore(this)
+        val smsPermissionGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val message = when {
+            connected && smsPermissionGranted ->
+                "Bu telefon asosiy SMS yuboruvchi sifatida ulangan. Kassirlar kiritgan qarz SMSlari shu SIM-kartadan yuboriladi."
+            connected ->
+                "Telefon serverga ulangan, ammo Android SMS yuborish ruxsati berilmagan. Shu sabab SMS navbati ishlamayapti. Quyidagi tugma orqali SEND_SMS ruxsatini bering."
+            else ->
+                "Bu telefon asosiy SMS yuboruvchi bo‘ladi. Internet, faol SIM-karta va Android SMS ruxsati kerak. Telefon internetga ulanganda navbatdagi xabarlarni avtomatik tekshiradi."
         }
         val builder = AlertDialog.Builder(this)
             .setTitle(if (connected) "SMS telefoni ulangan" else "Asosiy SMS telefonini ulash")
             .setMessage(message)
             .setNegativeButton("Yopish", null)
-        builder.setPositiveButton(if (connected) "Telefonni uzish" else "Ulash") { _, _ ->
+            .setNeutralButton(if (smsPermissionGranted) "SMS navbatini tekshirish" else "SMS ruxsatini berish") { _, _ ->
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 100)
+                    return@setNeutralButton
+                }
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        if (tokenStore.loadToken().isNullOrBlank()) {
+                            Toast.makeText(this@MainActivity, "Avval asosiy SMS telefonini ulang.", Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        OwnerPhoneSmsScheduler.start(this@MainActivity)
+                        val jobs = withContext(Dispatchers.IO) {
+                            V25SmsGatewayClient().listOutbox(session.accessToken)
+                        }
+                        val report = if (jobs.length() == 0) {
+                            "SMS navbati bo‘sh."
+                        } else {
+                            (0 until jobs.length()).joinToString("\n\n") { index ->
+                                val item = jobs.getJSONObject(index)
+                                val state = when (item.optString("status")) {
+                                    "sent" -> "Yuborildi"
+                                    "failed" -> "XATOLIK"
+                                    "processing" -> "Yuborilmoqda"
+                                    else -> "Navbatda"
+                                }
+                                buildString {
+                                    append(state)
+                                    append(" · ")
+                                    append(item.optString("phone"))
+                                    append(" · urinish: ")
+                                    append(item.optInt("attempts"))
+                                    val errorText = item.optString("last_error")
+                                    if (errorText.isNotBlank() && errorText != "null") {
+                                        append("\nSabab: ")
+                                        append(errorText)
+                                    }
+                                }
+                            }
+                        }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("SMS yuborish holati")
+                            .setMessage(report)
+                            .setPositiveButton("Yopish", null)
+                            .show()
+                    } catch (error: Exception) {
+                        Toast.makeText(this@MainActivity, error.message ?: "SMS navbatini tekshirib bo‘lmadi", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        builder.setPositiveButton(if (connected && !smsPermissionGranted) "SMS ruxsatini berish" else if (connected) "Telefonni uzish" else "Ulash") { _, _ ->
+            if (connected && ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.SEND_SMS), 100)
+                return@setPositiveButton
+            }
             CoroutineScope(Dispatchers.Main).launch {
                 try {
                     if (connected) {
@@ -4972,6 +5786,245 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ==================== TAB 4: PROFIL EKRANI (RASMDAGI 7-EKRAN) ====================
+
+    private fun pairingActionButton(label: String, colorStart: String, colorEnd: String, action: () -> Unit): android.widget.Button {
+        return android.widget.Button(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor(colorStart), Color.parseColor(colorEnd))
+            ).apply { cornerRadius = 22f }
+            setPadding(18, 16, 18, 16)
+            minHeight = 54
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 12 }
+            setOnClickListener { action() }
+        }
+    }
+
+    private fun showCashierPairingScreen(session: V25AuthClient.Session) {
+        // Owner phones generate the invitation code; only the receiving cashier phone redeems it.
+        // Route owner calls to the owner-side device manager instead of showing a cashier-only warning.
+        if (session.role.equals("owner", ignoreCase = true)) {
+            openDevicePairing()
+            return
+        }
+        if (!session.role.equals("cashier", ignoreCase = true)) {
+            Toast.makeText(this, "Kassir ulash faqat asosiy do‘kon egasi yoki kassir qurilmasidan bajariladi.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val prefsSync = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+        val pairedKey = "paired_device_id_${session.storeId}_${session.userId}"
+        if (prefsSync.getBoolean(pairedKey, false)) {
+            AlertDialog.Builder(this)
+                .setTitle("Kassir telefoni ulangan")
+                .setMessage("Ushbu qurilma asosiy do‘konga bog‘langan. Sinxronlashni davom ettirishingiz mumkin.")
+                .setPositiveButton("Sinxronlashni boshlash") { _, _ -> V25SyncScheduler.kick(this) }
+                .setNegativeButton("Yopish", null)
+                .show()
+            return
+        }
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 12, 24, 8)
+        }
+        panel.addView(TextView(this).apply {
+            text = "Asosiy telefondan olingan 10 belgili kodni kiriting. Kod 5 daqiqa amal qiladi."
+            setTextColor(Color.parseColor("#475569"))
+            textSize = 13f
+            setPadding(0, 0, 0, 14)
+        })
+        val codeInput = EditText(this).apply {
+            hint = "MASALAN: AB12CD34EF"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            filters = arrayOf(android.text.InputFilter.LengthFilter(16))
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            setPadding(16, 14, 16, 14)
+            background = GradientDrawable().apply {
+                cornerRadius = 16f
+                setColor(Color.parseColor("#F8FAFC"))
+                setStroke(2, Color.parseColor("#CBD5E1"))
+            }
+        }
+        panel.addView(codeInput)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("📲 Kassir telefonini ulash")
+            .setView(panel)
+            .setNegativeButton("Keyinroq", null)
+            .create()
+        val connectButton = pairingActionButton("🔗  ASOSIY TELEFONGA ULASH", "#2563EB", "#4F46E5") {
+            val code = codeInput.text.toString().trim().uppercase()
+            if (code.length < 8) {
+                codeInput.error = "Ulash kodini to‘liq kiriting"
+                return@pairingActionButton
+            }
+            dialog.setCancelable(false)
+            CoroutineScope(Dispatchers.Main).launch {
+                try {
+                    val api = V25SyncClient()
+                    val deviceId = V25SyncClient.getOrCreateDeviceId(this@MainActivity, session)
+                    val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
+                    withContext(Dispatchers.IO) { api.pairDevice(session.accessToken, deviceId, deviceName, code) }
+                    prefsSync.edit().putBoolean(pairedKey, true).apply()
+                    dialog.dismiss()
+                    Toast.makeText(this@MainActivity, "Telefon asosiy do‘konga bog‘landi.", Toast.LENGTH_LONG).show()
+                    V25SyncScheduler.kick(this@MainActivity)
+                } catch (error: Throwable) {
+                    dialog.setCancelable(true)
+                    val message = error.message ?: "Telefonni bog‘lab bo‘lmadi"
+                    val userMessage = if (message.contains("HTTP 404") || message.contains("Not Found", true)) {
+                        "Serverda qurilma ulash API manzili topilmadi (404). Staging backend PR #13 dagi yangilangan kod bilan deploy qilinishi kerak."
+                    } else message
+                    Toast.makeText(this@MainActivity, userMessage, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        panel.addView(connectButton)
+        dialog.setView(panel)
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.DKGRAY)
+        }
+        dialog.show()
+    }
+
+    private fun openDevicePairing() {
+        val session = V25SessionStore(this).load()
+        if (session == null) {
+            Toast.makeText(this, "Avval server hisobingizga kiring.", Toast.LENGTH_LONG).show()
+            renderAuthScreen()
+            return
+        }
+        if (session.role.equals("cashier", ignoreCase = true)) {
+            showCashierPairingScreen(session)
+            return
+        }
+        if (!session.role.equals("owner", ignoreCase = true)) {
+            Toast.makeText(this, "Bu rol uchun qurilma bog‘lash ruxsati mavjud emas.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val api = V25SyncClient()
+        val deviceId = V25SyncClient.getOrCreateDeviceId(this, session)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 12, 24, 8)
+        }
+        panel.addView(TextView(this).apply {
+            text = "Kassir telefonini xavfsiz bog‘lang yoki avval bog‘langan qurilmalarni boshqaring."
+            setTextColor(Color.parseColor("#475569"))
+            textSize = 13f
+            setPadding(0, 0, 0, 14)
+        })
+        val ownerDialog = AlertDialog.Builder(this)
+            .setTitle("📱 Qurilmalarni boshqarish")
+            .setView(panel)
+            .setNegativeButton("Yopish", null)
+            .create()
+
+        panel.addView(pairingActionButton("＋  YANGI KASSIR ULANISH KODI", "#0F766E", "#0D9488") {
+            CoroutineScope(Dispatchers.Main).launch {
+                try {
+                    val response = withContext(Dispatchers.IO) { api.createPairingCode(session.accessToken) }
+                    val code = response.optString("code")
+                    val expiry = response.optString("expires_at")
+                    val codePanel = LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(24, 18, 24, 8)
+                    }
+                    codePanel.addView(TextView(this@MainActivity).apply {
+                        text = code
+                        gravity = Gravity.CENTER
+                        textSize = 27f
+                        letterSpacing = 0.12f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#0F766E"))
+                        background = GradientDrawable().apply {
+                            cornerRadius = 18f
+                            setColor(Color.parseColor("#ECFDF5"))
+                            setStroke(2, Color.parseColor("#6EE7B7"))
+                        }
+                        setPadding(18, 22, 18, 22)
+                    })
+                    codePanel.addView(TextView(this@MainActivity).apply {
+                        text = "Kassir telefonida “KASSIR KODINI KIRITISH” tugmasini bosing va shu kodni kiriting. Kod 5 daqiqa amal qiladi, bir marta ishlatiladi.\n\nMuddati: $expiry"
+                        setTextColor(Color.parseColor("#475569"))
+                        textSize = 13f
+                        setPadding(0, 14, 0, 0)
+                    })
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Kassir uchun ulash kodi")
+                        .setView(codePanel)
+                        .setPositiveButton("Yopish", null)
+                        .show()
+                } catch (error: Throwable) {
+                    val message = error.message ?: "Ulash kodi yaratilmadi"
+                    val userMessage = if (message.contains("HTTP 404") || message.contains("Not Found", true)) {
+                        "Staging serverda pairing API topilmadi (404). Backend PR #13 dagi kod bilan deploy qilinmagan."
+                    } else message
+                    Toast.makeText(this@MainActivity, userMessage, Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+
+        panel.addView(pairingActionButton("📋  ULANGAN QURILMALARNI BOSHQARISH", "#2563EB", "#4F46E5") {
+            CoroutineScope(Dispatchers.Main).launch {
+                try {
+                    val devices = withContext(Dispatchers.IO) { api.listDevices(session.accessToken) }
+                    if (devices.length() == 0) {
+                        Toast.makeText(this@MainActivity, "Hozircha ulangan qurilmalar yo‘q.", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val labels = (0 until devices.length()).map { i ->
+                        val item = devices.getJSONObject(i)
+                        val status = if (item.optBoolean("is_revoked")) "UZILGAN" else "FAOL"
+                        "${item.optString("device_name", "Qurilma")} · $status"
+                    }.toTypedArray()
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Ulangan qurilmalar")
+                        .setItems(labels) { _, index ->
+                            val selected = devices.optJSONObject(index) ?: return@setItems
+                            val id = selected.optString("device_id")
+                            if (id == deviceId) {
+                                Toast.makeText(this@MainActivity, "Asosiy telefonni shu ekrandan uzib bo‘lmaydi.", Toast.LENGTH_LONG).show()
+                            } else if (selected.optBoolean("is_revoked")) {
+                                Toast.makeText(this@MainActivity, "Bu qurilma avval uzilgan.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Qurilmani uzish")
+                                    .setMessage("Tanlangan qurilmaning sinxronlash ruxsatini bekor qilasizmi?")
+                                    .setNegativeButton("Bekor qilish", null)
+                                    .setPositiveButton("Uzish") { _, _ ->
+                                        CoroutineScope(Dispatchers.Main).launch {
+                                            try {
+                                                withContext(Dispatchers.IO) { api.revokeDevice(session.accessToken, id) }
+                                                Toast.makeText(this@MainActivity, "Qurilma uzildi.", Toast.LENGTH_LONG).show()
+                                            } catch (error: Throwable) {
+                                                Toast.makeText(this@MainActivity, error.message ?: "Qurilmani uzib bo‘lmadi", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    }.show()
+                            }
+                        }.show()
+                } catch (error: Throwable) {
+                    Toast.makeText(this@MainActivity, error.message ?: "Qurilmalarni yuklab bo‘lmadi", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+        ownerDialog.setOnShowListener {
+            ownerDialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.DKGRAY)
+        }
+        ownerDialog.show()
+    }
+
     private fun buildProfilTab(): View {
         val scroll = ScrollView(this)
         val col = LinearLayout(this).apply {
@@ -5026,6 +6079,7 @@ class MainActivity : AppCompatActivity() {
 
         // Rasmdagi 7-ekran menyulari: Hisob ma'lumotlari, Xavfsizlik, Bildirishnomalar, Dastur haqida, Sozlamalar
         val menuItems = listOf(
+            "📱   Telefonlarni bog‘lash / boshqarish" to { openDevicePairing() },
             "🏪   Onlayn kassalarni boshqarish" to { openOnlineCashRegisters() },
             "📨   Asosiy SMS telefonini ulash" to { openSmsGatewaySetup() },
             "🪪   Hisob ma'lumotlari" to { openBusinessInfoDialog() },
@@ -5108,23 +6162,33 @@ class MainActivity : AppCompatActivity() {
     private fun buildBottomNavBar(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = glossyCard("#FFFFFF", "#E2E8F8", 0f)
-            elevation = 20f
-            setPadding(10, 12, 10, 12)
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                setStroke(1, Color.parseColor("#E8EEF3"))
+                cornerRadius = 22f
+            }
+            elevation = 12f
+            setPadding(8, 8, 8, 8)
             gravity = Gravity.CENTER
         }
-        val tabs = listOf("🏠\nAsosiy", "👛\nKassa", "📦\nMahsulot", "📊\nStatistika", "👤\nProfil")
+        val tabs = listOf("⌂\nAsosiy", "▣\nKassa", "▦\nOmbor", "▥\nHisobot", "●\nProfil")
         tabs.forEachIndexed { idx, title ->
             val active = (currentBottomTab == idx)
             bar.addView(TextView(this).apply {
                 text = title
                 gravity = Gravity.CENTER
-                textSize = 11f
+                textSize = 10.5f
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (active) Color.parseColor("#5946E8") else Color.parseColor("#94A3B8"))
-                background = if (active) glossyCard("#EEF2FF", "#C7D2FE", 24f) else null
-                setPadding(6, 10, 6, 10)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(4, 0, 4, 0) }
+                setTextColor(if (active) Color.parseColor("#087F70") else Color.parseColor("#82919D"))
+                background = if (active) GradientDrawable().apply {
+                    cornerRadius = 16f
+                    setColor(Color.parseColor("#EAF7F4"))
+                } else null
+                setPadding(5, 9, 5, 9)
+                minHeight = 52
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    setMargins(3, 0, 3, 0)
+                }
                 setOnClickListener {
                     currentBottomTab = idx
                     isLeftEdgeOpen = false
@@ -5372,9 +6436,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun parseXlsxZipBytes(bytes: ByteArray): Boolean {
         return try {
+            var importedRows = 0
             val zis = ZipInputStream(ByteArrayInputStream(bytes))
             var entry = zis.nextEntry
-            val sheetMap = mutableMapOf<String, MutableList<List<String>>>()
+            val sheetMap = mutableMapOf<String, List<List<String>>>()
             val sharedStrings = mutableListOf<String>()
 
             val allEntries = mutableMapOf<String, ByteArray>()
@@ -5385,84 +6450,52 @@ class MainActivity : AppCompatActivity() {
             zis.close()
 
             val ssBytes = allEntries["xl/sharedStrings.xml"]
-            if (ssBytes != null) {
-                val ssXml = String(ssBytes, Charsets.UTF_8)
-                val matcher = java.util.regex.Pattern.compile("<t[^>]*>(.*?)</t>", java.util.regex.Pattern.DOTALL).matcher(ssXml)
-                while (matcher.find()) {
-                    sharedStrings.add(xmlUnescape(matcher.group(1) ?: ""))
-                }
-            }
+            if (ssBytes != null) sharedStrings.addAll(parseSharedStringsXml(ssBytes))
 
             val wbBytes = allEntries["xl/workbook.xml"]
-            val sheetNames = mutableListOf<String>()
-            if (wbBytes != null) {
-                val wbXml = String(wbBytes, Charsets.UTF_8)
-                val mSheet = java.util.regex.Pattern.compile("<sheet[^>]*name=\"([^\"]+)\"", java.util.regex.Pattern.DOTALL).matcher(wbXml)
-                while (mSheet.find()) {
-                    sheetNames.add(xmlUnescape(mSheet.group(1) ?: ""))
+            val relBytes = allEntries["xl/_rels/workbook.xml.rels"]
+            val workbookSheets = if (wbBytes != null) parseWorkbookSheetMappings(wbBytes, relBytes) else emptyList()
+            val sheetEntries = if (workbookSheets.isNotEmpty()) workbookSheets else {
+                (1..6).mapNotNull { i ->
+                    val entryPath = "xl/worksheets/sheet$i.xml"
+                    if (allEntries.containsKey(entryPath)) Pair("Sheet$i", entryPath) else null
                 }
             }
 
-            for (i in 1..6) {
-                val sBytes = allEntries["xl/worksheets/sheet$i.xml"] ?: continue
-                val sName = if (i - 1 < sheetNames.size) sheetNames[i - 1] else "Sheet$i"
-                val sXml = String(sBytes, Charsets.UTF_8)
-                val rows = mutableListOf<List<String>>()
-
-                val rowMatcher = java.util.regex.Pattern.compile("<row[^>]*>(.*?)</row>", java.util.regex.Pattern.DOTALL).matcher(sXml)
-                while (rowMatcher.find()) {
-                    val rowContent = rowMatcher.group(1) ?: ""
-                    val rowVals = mutableListOf<String>()
-                    val cellMatcher = java.util.regex.Pattern.compile("<c[^>]*r=\"([A-Z]+)[0-9]+\"[^>]*>(.*?)</c>", java.util.regex.Pattern.DOTALL).matcher(rowContent)
-                    val cellMap = mutableMapOf<String, String>()
-                    while (cellMatcher.find()) {
-                        val col = cellMatcher.group(1) ?: ""
-                        val cBody = cellMatcher.group(2) ?: ""
-                        var cellVal = ""
-                        if (cBody.contains("<is><t>")) {
-                            val tm = java.util.regex.Pattern.compile("<t[^>]*>(.*?)</t>", java.util.regex.Pattern.DOTALL).matcher(cBody)
-                            if (tm.find()) cellVal = xmlUnescape(tm.group(1) ?: "")
-                        } else if (cBody.contains("<v>")) {
-                            val vm = java.util.regex.Pattern.compile("<v>(.*?)</v>").matcher(cBody)
-                            if (vm.find()) {
-                                val rawNum = vm.group(1) ?: ""
-                                cellVal = if (cellMatcher.group(0)?.contains("t=\"s\"") == true) {
-                                    val idx = rawNum.toIntOrNull() ?: 0
-                                    if (idx < sharedStrings.size) sharedStrings[idx] else rawNum
-                                } else {
-                                    rawNum
-                                }
-                            }
-                        }
-                        cellMap[col] = cellVal
-                    }
-                    val colLetters = arrayOf("A", "B", "C", "D", "E", "F", "G", "H", "I")
-                    for (cl in colLetters) {
-                        rowVals.add(cellMap[cl] ?: "")
-                    }
-                    rows.add(rowVals)
-                }
+            for ((sName, entryPath) in sheetEntries) {
+                val sBytes = allEntries[entryPath] ?: continue
+                // Resolve workbook relationships rather than assuming sheet1 is the first
+                // visible tab; Excel may renumber worksheet XML files after edits/deletions.
+                val rows = parseSingleWorksheetXml(sBytes, sharedStrings)
                 sheetMap[sName] = rows
             }
 
+            fun findSheet(vararg names: String): List<List<String>>? =
+                sheetMap.entries.firstOrNull { entry ->
+                    names.any { it.equals(entry.key.trim(), ignoreCase = true) }
+                }?.value
+
+            // Do not silently treat an unrelated first worksheet (for example,
+            // "Tranzaksiyalar") as the customer sheet when workbook tabs are renamed.
             // 1. Mijozlar
-            val clientRows = sheetMap["Mijozlar"] ?: sheetMap.values.firstOrNull()
+            val clientRows = findSheet("Mijozlar", "Clients", "Customers")
             if (clientRows != null && clientRows.size > 1) {
                 for (r in 1 until clientRows.size) {
                     val row = clientRows[r]
                     val name = row.getOrNull(1)?.trim() ?: ""
                     val phone = row.getOrNull(2)?.trim() ?: ""
-                    val balUsd = row.getOrNull(3)?.toDoubleOrNull() ?: 0.0
-                    val balUzs = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val balUsd = parseExcelNumber(row.getOrNull(3))
+                    val balUzs = parseExcelNumber(row.getOrNull(4)).toLong()
                     val dateStr = row.getOrNull(5)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
                         db.insertOrUpdatePerson(name, phone, balUzs, balUsd, false, dateStr)
+                        importedRows++
                     }
                 }
             }
 
             // 2. Tranzaksiyalar (Mijozlar)
-            val txRows = sheetMap["Tranzaksiyalar"]
+            val txRows = findSheet("Tranzaksiyalar", "Customer Transactions", "Transactions")
             if (txRows != null && txRows.size > 1) {
                 for (r in 1 until txRows.size) {
                     val row = txRows[r]
@@ -5470,7 +6503,7 @@ class MainActivity : AppCompatActivity() {
                     val kind = row.getOrNull(1)?.trim() ?: "Chiqim"
                     val pName = row.getOrNull(2)?.trim() ?: ""
                     val pPhone = row.getOrNull(3)?.trim() ?: ""
-                    val amt = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val amt = parseExcelNumber(row.getOrNull(4)).toLong()
                     val cur = row.getOrNull(5)?.trim() ?: "UZS"
                     val date = row.getOrNull(6)?.trim() ?: ""
                     val rawDesc = row.getOrNull(7)?.trim() ?: ""
@@ -5486,29 +6519,31 @@ class MainActivity : AppCompatActivity() {
                         cleanNote = rawDesc.substringBefore("(Muddat:").trim()
                     }
                     if (pName.isNotEmpty() && amt != 0L && !pName.equals("Mijoz ismi", ignoreCase = true)) {
-                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, cleanNote, date, dueDate, st, false)
+                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, cleanNote, date, dueDate, st, false, smsEnabled = false)
+                        importedRows++
                     }
                 }
             }
 
             // 3. Ta'minotchilar
-            val supRows = sheetMap["Ta'minotchilar"] ?: sheetMap["Taminotchilar"]
+            val supRows = findSheet("Ta'minotchilar", "Taminotchilar", "Suppliers")
             if (supRows != null && supRows.size > 1) {
                 for (r in 1 until supRows.size) {
                     val row = supRows[r]
                     val name = row.getOrNull(1)?.trim() ?: ""
                     val phone = row.getOrNull(2)?.trim() ?: ""
-                    val balUsd = row.getOrNull(3)?.toDoubleOrNull() ?: 0.0
-                    val balUzs = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val balUsd = parseExcelNumber(row.getOrNull(3))
+                    val balUzs = parseExcelNumber(row.getOrNull(4)).toLong()
                     val dateStr = row.getOrNull(6)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
                         db.insertOrUpdatePerson(name, phone, balUzs, balUsd, true, dateStr)
+                        importedRows++
                     }
                 }
             }
 
             // 4. Ta'minotchi tranzaksiyalari
-            val supTxRows = sheetMap["Ta'minotchi tranzaksiyalari"] ?: sheetMap["Taminotchi tranzaksiyalar"]
+            val supTxRows = findSheet("Ta'minotchi tranzaksiyalari", "Taminotchi tranzaksiyalar", "Supplier Transactions")
             if (supTxRows != null && supTxRows.size > 1) {
                 for (r in 1 until supTxRows.size) {
                     val row = supTxRows[r]
@@ -5516,25 +6551,26 @@ class MainActivity : AppCompatActivity() {
                     val kind = row.getOrNull(1)?.trim() ?: "Chiqim"
                     val pName = row.getOrNull(2)?.trim() ?: ""
                     val pPhone = row.getOrNull(3)?.trim() ?: ""
-                    val amt = row.getOrNull(4)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val amt = parseExcelNumber(row.getOrNull(4)).toLong()
                     val cur = row.getOrNull(5)?.trim() ?: "UZS"
                     val date = row.getOrNull(6)?.trim() ?: ""
                     val desc = row.getOrNull(7)?.trim() ?: ""
                     val st = row.getOrNull(8)?.trim() ?: "Faol"
                     if (pName.isNotEmpty() && amt != 0L) {
-                        db.insertTransactionDirect(txId, pName, pPhone, kind, amt, cur, desc, date, "", st, true)
+                        db.insertTransactionDirect(txId, pName, pPhone, kind = kind, amount = amt, currency = cur, note = desc, date = date, dueDate = "", status = st, isSupplier = true, smsEnabled = false)
+                        importedRows++
                     }
                 }
             }
 
             // 5. Kassa yozuvlari
-            val kassaRows = sheetMap["Kassa yozuvlari"]
+            val kassaRows = findSheet("Kassa yozuvlari", "Cash Entries", "Cash Register")
             if (kassaRows != null && kassaRows.size > 1 && db.getKassaList().isEmpty()) {
                 for (r in (kassaRows.size - 1) downTo 1) {
                     val row = kassaRows[r]
                     val kType = row.getOrNull(1)?.trim() ?: "Kirim"
                     val kCat = row.getOrNull(2)?.trim() ?: ""
-                    val kAmt = row.getOrNull(3)?.toDoubleOrNull()?.toLong() ?: 0L
+                    val kAmt = parseExcelNumber(row.getOrNull(3)).toLong()
                     val kCur = row.getOrNull(4)?.trim() ?: "UZS"
                     val kPay = row.getOrNull(5)?.trim() ?: "Naqd"
                     val kDate = row.getOrNull(6)?.trim() ?: ""
@@ -5542,11 +6578,19 @@ class MainActivity : AppCompatActivity() {
                     val kCreator = row.getOrNull(8)?.trim() ?: "Avto"
                     if (kAmt > 0L) {
                         db.insertKassaDirect(kType, kCat, kAmt, kCur, kPay, kDate, kNote, kCreator)
+                        importedRows++
                     }
                 }
             }
 
-            true
+            // Rebuild each customer's opening balance AFTER importing both balance
+            // rows and transaction history. This replaces any earlier pending client
+            // snapshot and prevents a zero/stale balance on paired cashier devices.
+            (db.getPersons(false) + db.getPersons(true)).forEach { person ->
+                db.enqueueClientSync(db.writableDatabase, person.id.toLong())
+            }
+
+            importedRows > 0
         } catch (e: Exception) {
             e.printStackTrace()
             false
@@ -6264,12 +7308,12 @@ $sheetsXml  </sheets>
             data?.data?.let { uri ->
                 try {
                     val bytes = contentResolver.openInputStream(uri)?.readBytes() ?: return
-                    val importedCount = if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+                    val importSucceeded = if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
                         parseXlsxZipBytes(bytes)
                     } else {
-                        parseCsvSmartLines(String(bytes, Charsets.UTF_8).lines())
+                        parseCsvSmartLines(String(bytes, Charsets.UTF_8).lines()) > 0
                     }
-                    Toast.makeText(this, "✅ Jami $importedCount ta yozuv import qilindi!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, if (importSucceeded) "✅ Excel ma'lumotlari import qilindi. Mijozlar, balanslar va tranzaksiyalarni tekshiring." else "⚠️ Excel faylidan ma'lumot o'qilmadi. Fayl sahifalari va ustunlarini tekshiring.", Toast.LENGTH_LONG).show()
                     renderMainWorkspace()
                 } catch (e: Exception) {
                     Toast.makeText(this, "Import xatosi: ${e.message}", Toast.LENGTH_LONG).show()
@@ -6278,17 +7322,32 @@ $sheetsXml  </sheets>
         }
     }
 
-    private fun parseMoneyLong(s: String?): Long {
-        if (s == null) return 0L
-        val cleaned = s.replace("\"", "").replace(",", "").replace(" ", "").replace("UZS", "", true).trim()
-        return cleaned.toDoubleOrNull()?.toLong() ?: 0L
+    private fun parseMoneyLong(s: String?): Long = parseExcelNumber(s).toLong()
+
+    private fun parseExcelNumber(s: String?): Double {
+        if (s.isNullOrBlank()) return 0.0
+        var value = s.trim().replace("\u00A0", "").replace("\u202F", "")
+            .replace(" ", "").replace("\"", "")
+            .replace("’", "").replace("'", "")
+            .replace("so'm", "", true).replace("sum", "", true)
+            .replace("UZS", "", true).replace("USD", "", true)
+            .replace("−", "-")
+        val parenthesizedNegative = value.startsWith("(") && value.endsWith(")")
+        if (parenthesizedNegative) value = value.substring(1, value.length - 1)
+        if (value.endsWith("-")) value = "-" + value.dropLast(1)
+        if (value.contains(',') && value.contains('.')) {
+            value = if (value.lastIndexOf(',') > value.lastIndexOf('.')) {
+                value.replace(".", "").replace(',', '.')
+            } else value.replace(",", "")
+        } else if (value.contains(',')) {
+            val tail = value.substringAfterLast(',')
+            value = if (tail.length in 1..2) value.replace(',', '.') else value.replace(",", "")
+        }
+        val parsed = value.toDoubleOrNull() ?: return 0.0
+        return if (parenthesizedNegative) -kotlin.math.abs(parsed) else parsed
     }
 
-    private fun parseMoneyDouble(s: String?): Double {
-        if (s == null) return 0.0
-        val cleaned = s.replace("\"", "").replace(",", "").replace(" ", "").trim()
-        return cleaned.toDoubleOrNull() ?: 0.0
-    }
+    private fun parseMoneyDouble(s: String?): Double = parseExcelNumber(s)
 
     private fun colIndexFromCellRef(ref: String?): Int {
         if (ref.isNullOrEmpty()) return -1
@@ -6299,6 +7358,79 @@ $sheetsXml  </sheets>
             else break
         }
         return col - 1
+    }
+
+    private fun parseWorkbookSheetMappings(workbookBytes: ByteArray, relationshipsBytes: ByteArray?): List<Pair<String, String>> {
+        val relationshipTargets = mutableMapOf<String, String>()
+        if (relationshipsBytes != null) {
+            val relParser = XmlPullParserFactory.newInstance().newPullParser()
+            relParser.setInput(ByteArrayInputStream(relationshipsBytes), "UTF-8")
+            var relEvent = relParser.eventType
+            while (relEvent != XmlPullParser.END_DOCUMENT) {
+                if (relEvent == XmlPullParser.START_TAG && relParser.name == "Relationship") {
+                    val id = relParser.getAttributeValue(null, "Id")
+                    val target = relParser.getAttributeValue(null, "Target")
+                    if (!id.isNullOrBlank() && !target.isNullOrBlank()) {
+                        val normalized = if (target.startsWith("/")) target.trimStart('/') else "xl/" + target.removePrefix("./")
+                        relationshipTargets[id] = normalized
+                    }
+                }
+                relEvent = relParser.next()
+            }
+        }
+
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setInput(ByteArrayInputStream(workbookBytes), "UTF-8")
+        val result = mutableListOf<Pair<String, String>>()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG && parser.name == "sheet") {
+                val name = parser.getAttributeValue(null, "name") ?: ""
+                var relationshipId = parser.getAttributeValue(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"
+                )
+                if (relationshipId.isNullOrBlank()) {
+                    for (index in 0 until parser.attributeCount) {
+                        if (parser.getAttributeName(index) == "id" && parser.getAttributeNamespace(index).isNotBlank()) {
+                            relationshipId = parser.getAttributeValue(index)
+                            break
+                        }
+                    }
+                }
+                val target = relationshipId?.let { relationshipTargets[it] }
+                if (name.isNotBlank() && !target.isNullOrBlank()) result.add(Pair(name, target))
+            }
+            event = parser.next()
+        }
+        return result
+    }
+
+    private fun parseSharedStringsXml(bytes: ByteArray): List<String> {
+        val parser = XmlPullParserFactory.newInstance().newPullParser()
+        parser.setInput(ByteArrayInputStream(bytes), "UTF-8")
+        val result = mutableListOf<String>()
+        var event = parser.eventType
+        var insideItem = false
+        var insideText = false
+        var itemText = StringBuilder()
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "si" -> { insideItem = true; itemText = StringBuilder() }
+                    "t" -> if (insideItem) insideText = true
+                }
+                XmlPullParser.TEXT -> if (insideItem && insideText) itemText.append(parser.text ?: "")
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "t" -> insideText = false
+                    "si" -> {
+                        result.add(itemText.toString())
+                        insideItem = false
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return result
     }
 
     private fun parseSingleWorksheetXml(sheetBytes: ByteArray, sharedStrings: List<String>): List<List<String>> {
@@ -6339,9 +7471,11 @@ $sheetsXml  </sheets>
                                 if (idx in sharedStrings.indices) sharedStrings[idx] else raw
                             } else raw
                             if (currentColIdx >= 0) {
-                                while (currentRow.size < currentColIdx) currentRow.add("")
+                                // XLSX rows may omit blank cells or contain sparse columns.
+                                // Assign by the actual A1 column reference instead of append order.
+                                while (currentRow.size <= currentColIdx) currentRow.add("")
+                                currentRow[currentColIdx] = finalVal
                             }
-                            currentRow.add(finalVal)
                         }
                         "row" -> {
                             if (currentRow.any { it.isNotBlank() }) rows.add(currentRow)
@@ -7144,10 +8278,11 @@ $sheetsXml  </sheets>
     private fun renderSeparateLoginPage() {
         isRegisterMode = false
         rootLayout.removeAllViews()
-        rootLayout.setBackgroundColor(Color.parseColor("#F5F7FF"))
+        rootLayout.setBackgroundColor(Color.parseColor("#F4F7FB"))
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
+            overScrollMode = View.OVER_SCROLL_NEVER
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -7156,99 +8291,124 @@ $sheetsXml  </sheets>
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(34, 48, 34, 56)
+            setPadding(26, 34, 26, 34)
         }
 
-        val heroCard = LinearLayout(this).apply {
+        val brand = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = glossyPurpleGrad(42f)
-            elevation = 12f
-            setPadding(34, 38, 34, 38)
+            setPadding(18, 12, 18, 22)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 20 }
+            )
         }
-        heroCard.addView(ImageView(this).apply {
+        brand.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_qarzdaftar_logo)
-            layoutParams = LinearLayout.LayoutParams(115, 115).apply { bottomMargin = 10 }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(76, 76).apply { bottomMargin = 10 }
         })
-        heroCard.addView(TextView(this).apply {
-            text = "Tizimga kirish (Login)"
-            setTextColor(Color.WHITE)
-            textSize = 22f
+        brand.addView(TextView(this).apply {
+            text = "QarzFy"
+            setTextColor(Color.parseColor("#102A43"))
+            textSize = 29f
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
         })
-        container.addView(heroCard)
+        brand.addView(TextView(this).apply {
+            text = "Savdo, kassa va qarzlar — bitta tizimda"
+            setTextColor(Color.parseColor("#718096"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, 5, 0, 0)
+        })
+        container.addView(brand)
 
         val formCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glossyCard("#FFFFFF", "#E2E8F8", 36f)
-            elevation = 8f
-            setPadding(28, 28, 28, 32)
+            background = GradientDrawable().apply {
+                cornerRadius = 30f
+                setColor(Color.WHITE)
+                setStroke(2, Color.parseColor("#E7EDF4"))
+            }
+            elevation = 3f
+            setPadding(24, 26, 24, 26)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
 
+        formCard.addView(TextView(this).apply {
+            text = "Xush kelibsiz"
+            setTextColor(Color.parseColor("#142B3B"))
+            textSize = 23f
+            setTypeface(null, Typeface.BOLD)
+        })
+        formCard.addView(TextView(this).apply {
+            text = "Hisobingizga kirish uchun ma’lumotlarni kiriting."
+            setTextColor(Color.parseColor("#718096"))
+            textSize = 13f
+            setPadding(0, 6, 0, 20)
+        })
+
         val savedStore = (prefs.getString("store_name", storeName) ?: storeName).trim()
         val savedOwner = (prefs.getString("owner_name", ownerName) ?: ownerName).trim()
-        val savedCat = (prefs.getString("store_category", storeCategory) ?: storeCategory).trim().ifEmpty { "Do'kon" }
-        val savedCountry = (prefs.getString("store_country", storeCountry) ?: storeCountry).trim().ifEmpty { "O'zbekiston" }
+        val savedCat = (prefs.getString("store_category", storeCategory) ?: storeCategory).trim().ifEmpty { "Do‘kon" }
+        val savedCountry = (prefs.getString("store_country", storeCountry) ?: storeCountry).trim().ifEmpty { "O‘zbekiston" }
 
         if (savedStore.isNotEmpty()) {
             val infoCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
-                    cornerRadius = 24f
-                    setColor(Color.parseColor("#EEF2FF"))
-                    setStroke(3, Color.parseColor("#6366F1"))
+                    cornerRadius = 20f
+                    setColor(Color.parseColor("#EFF8F6"))
+                    setStroke(2, Color.parseColor("#D5EEE7"))
                 }
-                setPadding(20, 16, 20, 16)
+                setPadding(16, 14, 16, 14)
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = 16 }
             }
             infoCard.addView(TextView(this).apply {
-                text = "🏪 Muassasa: $savedStore"
-                setTextColor(Color.parseColor("#1E1B4B"))
-                textSize = 14.5f
+                text = "🏪  $savedStore"
+                setTextColor(Color.parseColor("#173B35"))
+                textSize = 14f
                 setTypeface(null, Typeface.BOLD)
             })
             infoCard.addView(TextView(this).apply {
-                text = "📌 Sohasi: $savedCat   |   🌍 Davlat: $savedCountry"
-                setTextColor(Color.parseColor("#4338CA"))
-                textSize = 12.5f
-                setTypeface(null, Typeface.BOLD)
+                text = "$savedCat  ·  $savedCountry"
+                setTextColor(Color.parseColor("#52756E"))
+                textSize = 12f
                 setPadding(0, 4, 0, 0)
             })
             formCard.addView(infoCard)
         }
 
-        val etPhone = makeGlassInput("📞 Telefon raqamingiz (+998...)", userPhone.ifEmpty { "+998" })
+        val etPhone = makeGlassInput("Telefon raqami (+998...)", userPhone.ifEmpty { "+998" })
         etPhone.inputType = InputType.TYPE_CLASS_PHONE
-        val etPass = makeGlassInput("🔒 Parol", "")
+        val etPass = makeGlassInput("Parol", "")
         etPass.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-
         formCard.addView(etPhone)
         formCard.addView(etPass)
 
         formCard.addView(TextView(this).apply {
-            text = "🔓  Tizimga kirish"
+            text = "KIRISH"
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            textSize = 15.5f
+            textSize = 14f
+            letterSpacing = 0.08f
             setTypeface(null, Typeface.BOLD)
-            background = glossyPurpleGrad(28f)
-            setPadding(24, 24, 24, 24)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#0F766E"), Color.parseColor("#0D9488"))
+            ).apply { cornerRadius = 18f }
+            setPadding(22, 19, 22, 19)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 10; bottomMargin = 14 }
+            ).apply { topMargin = 18; bottomMargin = 12 }
             setOnClickListener {
                 val ph = etPhone.text.toString().trim()
                 val pw = etPass.text.toString().trim()
@@ -7256,36 +8416,157 @@ $sheetsXml  </sheets>
                     Toast.makeText(this@MainActivity, "Telefon raqam va parolni kiriting!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                if (savedStore.isEmpty()) {
-                    renderSeparateRegisterPage()
-                    return@setOnClickListener
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        val repository = V25AuthRepository(this@MainActivity)
+                        val result = withContext(Dispatchers.IO) { repository.login(ph, pw) }
+                        val session = when (result) {
+                            is V25AuthClient.LoginResult.Authenticated -> result.session
+                            is V25AuthClient.LoginResult.SelectStore -> {
+                                if (result.stores.isEmpty()) throw IllegalStateException("Hisob uchun do‘kon topilmadi.")
+                                val selected = CompletableDeferred<V25AuthClient.Session?>()
+                                AlertDialog.Builder(this@MainActivity)
+                                    .setTitle("Do‘konni tanlang")
+                                    .setItems(result.stores.map { it.storeName + " · " + it.role }.toTypedArray()) { _, index ->
+                                        CoroutineScope(Dispatchers.Main).launch {
+                                            try {
+                                                val next = withContext(Dispatchers.IO) {
+                                                    repository.login(ph, pw, result.stores[index].storeId)
+                                                }
+                                                selected.complete((next as? V25AuthClient.LoginResult.Authenticated)?.session)
+                                            } catch (error: Throwable) { selected.completeExceptionally(error) }
+                                        }
+                                    }
+                                    .setOnCancelListener { selected.complete(null) }
+                                    .show()
+                                selected.await() ?: return@launch
+                            }
+                        }
+                        storeName = savedStore.ifBlank { "QarzFy" }
+                        ownerName = savedOwner.ifEmpty { storeName }
+                        storeCategory = savedCat
+                        storeCountry = savedCountry
+                        userPhone = ph
+                        storeId = session.storeId
+                        isLoggedIn = true
+                        prefs.edit().putBoolean("v12_auth_done", true)
+                            .putBoolean("is_logged_in", true)
+                            .putString("user_phone", ph)
+                            .putString("store_id", session.storeId)
+                            .putString("store_name", storeName)
+                            .putString("owner_name", ownerName)
+                            .putString("store_category", savedCat)
+                            .putString("store_country", savedCountry).apply()
+                        renderMainWorkspace()
+                        if (session.role.equals("cashier", ignoreCase = true)) {
+                            showCashierPairingScreen(session)
+                        }
+                    } catch (error: Throwable) {
+                        Toast.makeText(this@MainActivity, error.message ?: "Kirish amalga oshmadi", Toast.LENGTH_LONG).show()
+                    }
                 }
-                storeName = savedStore
-                ownerName = savedOwner.ifEmpty { savedStore }
-                storeCategory = savedCat
-                storeCountry = savedCountry
-                userPhone = ph
-                isLoggedIn = true
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("user_phone", userPhone)
-                    .apply()
-                renderMainWorkspace()
+            }
+        })
+
+        formCard.addView(android.widget.Button(this).apply {
+            text = "KASSIR KODINI KIRITISH"
+            isAllCaps = false
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.parseColor("#2563EB"), Color.parseColor("#4F46E5"))
+            ).apply { cornerRadius = 18f }
+            setPadding(18, 18, 18, 18)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 8; bottomMargin = 8 }
+            setOnClickListener {
+                val codeInput = makeGlassInput("Asosiy telefondan olingan ulash kodi", "")
+                codeInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                codeInput.filters = arrayOf(android.text.InputFilter.LengthFilter(16))
+                val pairDialog = AlertDialog.Builder(this@MainActivity)
+                    .setTitle("📲 Kassir telefonini ulash")
+                    .setMessage("Telefon raqami va parol kerak emas. Asosiy telefonda yaratilgan bir martalik kodni kiriting.")
+                    .setView(codeInput)
+                    .setNegativeButton("Bekor qilish", null)
+                    .setPositiveButton("ULASH", null)
+                    .create()
+                pairDialog.setOnShowListener {
+                    pairDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener pairClick@{
+                        val code = codeInput.text.toString().trim().uppercase()
+                        if (code.length < 8) {
+                            codeInput.error = "Ulash kodini to‘liq kiriting"
+                            return@pairClick
+                        }
+                        pairDialog.setCancelable(false)
+                        CoroutineScope(Dispatchers.Main).launch {
+                            try {
+                                val syncPrefs = getSharedPreferences("qarzfy_v25_sync_device", Context.MODE_PRIVATE)
+                                val deviceId = syncPrefs.getString("pairing_device_id", null)
+                                    ?: UUID.randomUUID().toString().also {
+                                        syncPrefs.edit().putString("pairing_device_id", it).apply()
+                                    }
+                                val deviceName = (Build.MANUFACTURER + " " + Build.MODEL).take(120)
+                                val session = withContext(Dispatchers.IO) {
+                                    V25AuthClient().pairByCode(code, deviceId, deviceName)
+                                }
+                                V25SessionStore(this@MainActivity).save(session)
+                                val deviceKey = "device_id_${session.storeId}_${session.userId}"
+                                val pairedKey = "paired_device_id_${session.storeId}_${session.userId}"
+                                syncPrefs.edit()
+                                    .putString(deviceKey, deviceId)
+                                    .putBoolean(pairedKey, true)
+                                    .putBoolean("is_cashier_device", true)
+                                    .apply()
+                                storeId = session.storeId
+                                userPhone = ""
+                                isLoggedIn = true
+                                prefs.edit()
+                                    .putBoolean("v12_auth_done", true)
+                                    .putBoolean("is_logged_in", true)
+                                    .putString("user_phone", "")
+                                    .putString("store_id", session.storeId)
+                                    .apply()
+                                pairDialog.dismiss()
+                                renderMainWorkspace()
+                                V25SyncScheduler.start(this@MainActivity)
+                                V25SyncScheduler.kick(this@MainActivity)
+                                Toast.makeText(this@MainActivity, "Kassir telefoni asosiy telefonga muvaffaqiyatli ulandi.", Toast.LENGTH_LONG).show()
+                            } catch (error: Throwable) {
+                                pairDialog.setCancelable(true)
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    error.message ?: "Kassir kodi orqali ulab bo‘lmadi",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                }
+                pairDialog.show()
             }
         })
 
         formCard.addView(TextView(this).apply {
-            text = "Yangi hisob ochish / Sohani tanlash  ➔  📝 Ro'yxatdan o'tish"
+            text = "Yangi hisob yaratish"
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#4338CA"))
+            setTextColor(Color.parseColor("#0F766E"))
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            background = glossyCard("#F1F5F9", "#CBD5E1", 24f)
-            setPadding(18, 18, 18, 18)
+            setPadding(14, 14, 14, 8)
             setOnClickListener { renderSeparateRegisterPage() }
         })
 
         container.addView(formCard)
+        container.addView(TextView(this).apply {
+            text = "Xavfsiz boshqaruv  •  QarzFy"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#9AA8B5"))
+            textSize = 11f
+            setPadding(0, 20, 0, 0)
+        })
         scroll.addView(container)
         rootLayout.addView(scroll)
     }
@@ -7455,22 +8736,31 @@ $sheetsXml  </sheets>
                 storeName = stName
                 ownerName = owName.ifEmpty { stName }
                 userPhone = ph
-                if (storeId.isEmpty()) storeId = "QF-" + (10000 + Random().nextInt(90000))
-                if (trialStartMillis == 0L) trialStartMillis = System.currentTimeMillis()
-                isLoggedIn = true
-                isRegisterMode = false
-
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("store_category", storeCategory)
-                    .putString("store_country", storeCountry)
-                    .putString("store_name", storeName)
-                    .putString("owner_name", ownerName)
-                    .putString("user_phone", userPhone)
-                    .putString("store_id", storeId)
-                    .putLong("trial_start_ms", trialStartMillis)
-                    .apply()
-                renderMainWorkspace()
+                CoroutineScope(Dispatchers.Main).launch {
+                    try {
+                        val session = withContext(Dispatchers.IO) {
+                            V25AuthRepository(this@MainActivity).register(ph, owName.ifEmpty { stName }, stName, pw)
+                        }
+                        storeId = session.storeId
+                        if (trialStartMillis == 0L) trialStartMillis = System.currentTimeMillis()
+                        isLoggedIn = true
+                        isRegisterMode = false
+                        prefs.edit()
+                            .putBoolean("v12_auth_done", true)
+                            .putBoolean("is_logged_in", true)
+                            .putString("store_category", storeCategory)
+                            .putString("store_country", storeCountry)
+                            .putString("store_name", storeName)
+                            .putString("owner_name", ownerName)
+                            .putString("user_phone", userPhone)
+                            .putString("store_id", session.storeId)
+                            .putLong("trial_start_ms", trialStartMillis)
+                            .apply()
+                        renderMainWorkspace()
+                    } catch (error: Throwable) {
+                        Toast.makeText(this@MainActivity, error.message ?: "Ro‘yxatdan o‘tish amalga oshmadi", Toast.LENGTH_LONG).show()
+                    }
+                }
             }
         })
 
