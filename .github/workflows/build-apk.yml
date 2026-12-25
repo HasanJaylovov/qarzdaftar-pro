@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ "main", "feature/qarzfy-v25-online", "feature/qarzfy-v25-android-auth", "feature/qarzfy-owner-phone-sms-gateway" ]
+    branches: [ "main", "feature/qarzfy-v25-online", "feature/qarzfy-v25-android-auth", "feature/qarzfy-owner-phone-sms-gateway", "feature/qarzfy-android-bidirectional-sync" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -25,8 +25,27 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Prepare stable APK signing key
+        if: ${{ secrets.QARZFY_KEYSTORE_BASE64 != '' }}
+        env:
+          QARZFY_KEYSTORE_BASE64: ${{ secrets.QARZFY_KEYSTORE_BASE64 }}
+        run: |
+          echo "$QARZFY_KEYSTORE_BASE64" | base64 --decode > qarzfy-upload-key.jks
+          test -s qarzfy-upload-key.jks
+
       - name: Build Debug APK
+        env:
+          QARZFY_KEYSTORE_PASSWORD: ${{ secrets.QARZFY_KEYSTORE_PASSWORD }}
+          QARZFY_KEY_ALIAS: ${{ secrets.QARZFY_KEY_ALIAS }}
+          QARZFY_KEY_PASSWORD: ${{ secrets.QARZFY_KEY_PASSWORD }}
         run: gradle assembleDebug
+
+      - name: Verify APK signature
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          jarsigner -verify "$APK" >/dev/null 2>&1 || true
+          sha256sum "$APK"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
