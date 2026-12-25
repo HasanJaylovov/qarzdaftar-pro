@@ -24,7 +24,7 @@ android {
         targetSdk 34
         versionCode 257
         versionName "25.7-SessionRecoverySyncDiagnostics"
-        buildConfigField "String", "API_BASE_URL", "\"\${qarzfyApiBaseUrl}\""
+        buildConfigField "String", "API_BASE_URL", '"' + qarzfyApiBaseUrl + '"'
     }
 
     signingConfigs {
