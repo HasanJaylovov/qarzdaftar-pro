@@ -1493,16 +1493,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val db = writableDatabase
         val delTime = nowStr()
         inDatabaseTransaction(db) {
-            val clientForSync = db.rawQuery(
-                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                arrayOf(tx.personName, if (tx.isSupplier) "1" else "0")
-            )
-            if (clientForSync.moveToFirst()) enqueueClientSync(db, clientForSync.getLong(0))
-            clientForSync.close()
-
             val newStatus = "O'chirildi ($delTime)"
             db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
-            if (tx.txId.isNotBlank()) enqueueTransactionSync(db, tx.txId, smsEnabled = false)
 
             // Never erase a financial row: append the exact opposite entry.
             val reverseKind = if (tx.kind == "Chiqim") "Kirim" else "Chiqim"
@@ -1513,7 +1505,6 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     Math.abs(tx.amount), tx.currency, delTime, tx.dueDate,
                     "Bekor qilish: ${tx.txId}", if (tx.isSupplier) 1 else 0)
             )
-            enqueueTransactionSync(db, reverseTxId, smsEnabled = false)
 
             val cashType = if (reverseKind == "Kirim") "Kirim" else "Chiqim"
             val category = if (tx.isSupplier) "Ta'minotchi operatsiyasi bekor qilindi: ${tx.personName}"
@@ -1523,15 +1514,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 arrayOf<Any>(cashType, category, Math.abs(tx.amount), tx.currency, delTime, "Bekor qilish: ${tx.txId}")
             )
             val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
-            enqueueCashEntrySync(db, cashId)
 
             val client = db.rawQuery(
-                "SELECT id, bal_usd, bal_uzs, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                "SELECT id, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
                 arrayOf(tx.personName, if (tx.isSupplier) "1" else "0")
             )
+            var clientId: Long? = null
             if (client.moveToFirst()) {
-                val clientId = client.getLong(0)
-                val initialized = client.getInt(3) == 1
+                clientId = client.getLong(0)
+                val initialized = client.getInt(1) == 1
                 if (initialized) {
                     recalculateSyncedClientBalance(db, clientId.toString())
                 } else {
@@ -1544,6 +1535,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 }
             }
             client.close()
+
+            // Queue the final client balance first, followed by immutable ledger updates.
+            if (clientId != null) enqueueClientSync(db, clientId)
+            if (tx.txId.isNotBlank()) enqueueTransactionSync(db, tx.txId, smsEnabled = false)
+            enqueueTransactionSync(db, reverseTxId, smsEnabled = false)
+            enqueueCashEntrySync(db, cashId)
         }
         onDataChangedCallback?.invoke()
     }
