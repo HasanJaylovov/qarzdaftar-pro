@@ -89,6 +89,7 @@ class PushResponse(BaseModel):
 
 class ChangeRead(BaseModel):
     sequence: int
+    source_device_id: UUID | None = None
     entity_type: str
     local_id: str
     version: int
@@ -624,10 +625,22 @@ async def push_changes(
         record = await db.scalar(
             select(SyncRecord).where(
                 SyncRecord.store_id == ctx.store_id,
+                SyncRecord.device_id == payload.device_id,
                 SyncRecord.entity_type == operation.entity_type,
                 SyncRecord.local_id == operation.local_id,
             ).with_for_update()
         )
+        if record is None:
+            # Adopt a legacy record once; the old unique constraint guaranteed one
+            # unambiguous row per store/entity/local_id before device namespaces.
+            record = await db.scalar(select(SyncRecord).where(
+                SyncRecord.store_id == ctx.store_id,
+                SyncRecord.device_id.is_(None),
+                SyncRecord.entity_type == operation.entity_type,
+                SyncRecord.local_id == operation.local_id,
+            ).with_for_update())
+            if record is not None:
+                record.device_id = payload.device_id
         current_version = record.version if record is not None else 0
         if current_version != operation.expected_version:
             results.append(OperationResult(
@@ -644,6 +657,7 @@ async def push_changes(
                 store_id=ctx.store_id,
                 actor_user_id=ctx.user_id,
                 operation_id=operation.operation_id,
+                device_id=payload.device_id,
                 entity_type=operation.entity_type,
                 local_id=operation.local_id,
                 action=operation.action,
@@ -670,6 +684,7 @@ async def push_changes(
         if record is None:
             record = SyncRecord(
                 store_id=ctx.store_id,
+                device_id=payload.device_id,
                 entity_type=operation.entity_type,
                 local_id=operation.local_id,
                 payload=operation.payload if operation.action == "upsert" else {},
@@ -685,6 +700,7 @@ async def push_changes(
 
         change = SyncChange(
             store_id=ctx.store_id,
+            device_id=payload.device_id,
             entity_type=operation.entity_type,
             local_id=operation.local_id,
             version=new_version,
@@ -764,6 +780,7 @@ async def pull_changes(
         changes=[
             ChangeRead(
                 sequence=item.id,
+                source_device_id=item.device_id,
                 entity_type=item.entity_type,
                 local_id=item.local_id,
                 version=item.version,
