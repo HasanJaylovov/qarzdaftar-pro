@@ -181,7 +181,7 @@ object V25SyncScheduler {
 
     fun kick(context: Context) {
         val request = OneTimeWorkRequestBuilder<V25SyncWorker>()
-            .setInitialDelay(5, TimeUnit.SECONDS)
+            .setInitialDelay(1, TimeUnit.SECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
@@ -193,7 +193,7 @@ object V25SyncScheduler {
 
     fun continueAfterCurrent(context: Context) {
         val request = OneTimeWorkRequestBuilder<V25SyncWorker>()
-            .setInitialDelay(20, TimeUnit.SECONDS)
+            .setInitialDelay(2, TimeUnit.SECONDS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
