@@ -56,12 +56,23 @@ class V25AuthClient(
             .put("store_name", storeName.trim())
             .put("password", password)
 
-        return parseSession(request("/auth/register", body, expectedCode = 201))
+        return parseSession(request("/api/v1/auth/register", body, expectedCode = 201))
+    }
+
+    fun pairByCode(code: String, deviceId: String, deviceName: String): Session {
+        require(code.trim().length in 8..16) { "Ulash kodini tekshiring." }
+        require(deviceId.isNotBlank()) { "Qurilma identifikatori topilmadi." }
+        val body = JSONObject()
+            .put("code", code.trim().uppercase())
+            .put("device_id", deviceId)
+            .put("app_version", "25.0")
+            .put("device_name", deviceName.take(120))
+        return parseSession(request("/api/v1/sync/devices/redeem", body))
     }
 
     fun refresh(refreshToken: String): Session {
         require(refreshToken.isNotBlank()) { "Refresh token is missing." }
-        return parseSession(request("/auth/refresh", JSONObject().put("refresh_token", refreshToken)))
+        return parseSession(request("/api/v1/auth/refresh", JSONObject().put("refresh_token", refreshToken)))
     }
 
     fun login(phone: String, password: String, storeId: String? = null): LoginResult {
@@ -73,7 +84,7 @@ class V25AuthClient(
             .put("password", password)
         if (!storeId.isNullOrBlank()) body.put("store_id", storeId)
 
-        val response = request("/auth/login", body)
+        val response = request("/api/v1/auth/login", body)
         return if (response.trimStart().startsWith("[")) {
             val array = JSONArray(response)
             val stores = (0 until array.length()).map { index ->

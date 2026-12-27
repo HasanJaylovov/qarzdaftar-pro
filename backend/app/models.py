@@ -252,14 +252,30 @@ class SyncDevice(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class DevicePairingChallenge(Base):
+    __tablename__ = "device_pairing_challenges"
+    __table_args__ = (
+        Index("ix_device_pairing_store_expiry", "store_id", "expires_at"),
+        UniqueConstraint("code_hash", name="uq_device_pairing_code_hash"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class SyncRecord(Base):
     __tablename__ = "sync_records"
     __table_args__ = (
-        UniqueConstraint("store_id", "entity_type", "local_id", name="uq_sync_record_store_entity_local"),
+        UniqueConstraint("store_id", "device_id", "entity_type", "local_id", name="uq_sync_record_store_device_entity_local"),
         Index("ix_sync_records_store_updated", "store_id", "updated_at"),
     )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
     local_id: Mapped[str] = mapped_column(String(80), nullable=False)
     payload: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)
@@ -268,11 +284,27 @@ class SyncRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
-class SyncOperation(Base):
-    __tablename__ = "sync_operations"
-    __table_args__ = (UniqueConstraint("store_id", "operation_id", name="uq_sync_operation_store_operation"),)
+class SyncEntityIdentity(Base):
+    __tablename__ = "sync_entity_identities"
+    __table_args__ = (
+        UniqueConstraint("store_id", "device_id", "entity_type", "local_id", name="uq_sync_identity_device_local"),
+        Index("ix_sync_identity_domain", "store_id", "entity_type", "domain_entity_id"),
+    )
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    local_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    domain_entity_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SyncOperation(Base):
+    __tablename__ = "sync_operations"
+    __table_args__ = (UniqueConstraint("store_id", "device_id", "operation_id", name="uq_sync_operation_store_device_operation"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     operation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     result: Mapped[dict] = mapped_column(__import__("sqlalchemy").JSON().with_variant(__import__("sqlalchemy").dialects.postgresql.JSONB(), "postgresql"), nullable=False)
@@ -283,6 +315,7 @@ class SyncChange(Base):
     __tablename__ = "sync_changes"
     id: Mapped[int] = mapped_column(__import__("sqlalchemy").BigInteger, primary_key=True, autoincrement=True)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     entity_type: Mapped[str] = mapped_column(String(32), nullable=False)
     local_id: Mapped[str] = mapped_column(String(80), nullable=False)
     version: Mapped[int] = mapped_column(__import__("sqlalchemy").BigInteger, nullable=False)

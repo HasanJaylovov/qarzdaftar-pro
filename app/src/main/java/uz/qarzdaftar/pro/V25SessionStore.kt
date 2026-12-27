@@ -73,11 +73,9 @@ class V25SessionStore(context: Context) {
             val accessExpired = now >= savedAt + expiresIn
             val refreshExpired = refreshToken.isNotBlank() &&
                 (refreshExpiresIn <= 0L || now >= savedAt + refreshExpiresIn)
-            if (accessExpired && (refreshToken.isBlank() || refreshExpired)) {
-                clear()
-                return null
-            }
-
+            // Keep an expired encrypted session for offline workspace recovery.
+            // Authentication is refreshed by V25AuthRepository; expiry must not erase
+            // the local login state or force the user back to onboarding.
             V25AuthClient.Session(
                 accessToken = json.getString("access_token"),
                 expiresIn = expiresIn,

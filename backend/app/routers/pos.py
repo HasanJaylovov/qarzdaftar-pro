@@ -13,8 +13,10 @@ from app.db import get_db
 from app.models import (
     AuditLog, CashEntry, CashRegister, Client, FinancialTransaction,
     PosSale, PosSaleItem, PosSalePayment, Product, SmsOutbox, Store,
+    SyncChange, SyncRecord,
 )
 from app.tenancy import TenantContext, require_permission
+from app.sync_feed import publish_sync_change
 
 router = APIRouter(prefix="/pos", tags=["POS"])
 
@@ -119,6 +121,9 @@ async def create_sale(
     if len({item.product_id for item in payload.items}) != len(payload.items):
         raise HTTPException(status_code=422, detail="Bir mahsulot savatda bir qatorda bo‘lishi kerak")
 
+    # Serialize POS feed writes with offline sync pushes so pull cursors stay ordered.
+    await db.scalar(select(Store).where(Store.id == ctx.store_id).with_for_update())
+
     product_ids = sorted({item.product_id for item in payload.items}, key=str)
     products = await db.scalars(
         select(Product).where(
@@ -159,6 +164,42 @@ async def create_sale(
         unit_price = product.sale_price
         unit_cost = product.cost_price
         product.quantity -= quantity
+        # Publish the new stock level to every registered Android device.
+        product_sync_id = product.local_id or f"web-{product.id}"
+        if product.local_id is None:
+            product.local_id = product_sync_id
+        current_sync = await db.scalar(select(SyncRecord).where(
+            SyncRecord.store_id == ctx.store_id,
+            SyncRecord.entity_type == "product",
+            SyncRecord.local_id == product_sync_id,
+        ).with_for_update())
+        sync_payload = {
+            "name": product.name,
+            "barcode": product.barcode,
+            "sku": product.sku,
+            "quantity": str(product.quantity),
+            "unit": product.unit,
+            "cost_price": str(product.cost_price),
+            "sale_price": str(product.sale_price),
+            "currency": product.currency,
+            "supplier": product.supplier,
+        }
+        sync_version = current_sync.version + 1 if current_sync else 1
+        if current_sync is None:
+            db.add(SyncRecord(
+                store_id=ctx.store_id, entity_type="product",
+                local_id=product_sync_id, payload=sync_payload,
+                version=sync_version, is_deleted=False,
+            ))
+        else:
+            current_sync.payload = sync_payload
+            current_sync.version = sync_version
+            current_sync.is_deleted = False
+        db.add(SyncChange(
+            store_id=ctx.store_id, entity_type="product",
+            local_id=product_sync_id, version=sync_version,
+            payload=sync_payload, is_deleted=False,
+        ))
         db.add(PosSaleItem(
             id=uuid4(), sale_id=sale_id, store_id=ctx.store_id,
             product_id=product.id, product_name=product.name, sku=product.sku,
@@ -172,19 +213,64 @@ async def create_sale(
             method=payment.method, amount=payment.amount,
         ))
         if payment.method in ("cash", "card"):
-            db.add(CashEntry(
-                id=uuid4(), store_id=ctx.store_id, register_id=register.id,
-                amount=payment.amount, currency=currency, direction="in",
-                category="POS savdo", payment_type=payment.method,
+            cash_entry_id = uuid4()
+            cash_local_id = str(cash_entry_id)
+            cash_entry = CashEntry(
+                id=cash_entry_id, store_id=ctx.store_id, register_id=register.id,
+                local_id=cash_local_id, amount=payment.amount, currency=currency,
+                direction="in", category="POS savdo", payment_type=payment.method,
                 note=f"Chek {receipt_no}", created_by=ctx.user_id,
+            )
+            db.add(cash_entry)
+            cash_payload = {
+                "register_id": str(register.id), "amount": str(payment.amount),
+                "currency": currency, "direction": "in", "category": "POS savdo",
+                "payment_type": payment.method, "note": f"Chek {receipt_no}",
+                "date": datetime.now().astimezone().isoformat(), "creator_label": "POS",
+            }
+            db.add(SyncRecord(
+                store_id=ctx.store_id, entity_type="cash_entry", local_id=cash_local_id,
+                payload=cash_payload, version=1, is_deleted=False,
+            ))
+            db.add(SyncChange(
+                store_id=ctx.store_id, entity_type="cash_entry", local_id=cash_local_id,
+                payload=cash_payload, version=1, is_deleted=False,
             ))
         elif payment.method == "debt" and client:
+            # Ensure the customer identity is present in the feed before the
+            # append-only financial transaction so Android can resolve the link.
+            if not client.legacy_id:
+                client.legacy_id = f"web-{uuid4()}"
+            await publish_sync_change(
+                db, store_id=ctx.store_id, entity_type="client", local_id=client.legacy_id,
+                payload={"name": client.name, "phone": client.phone, "note": client.note,
+                         "address": client.address, "folder": client.folder or "Barchasi",
+                         "due_date": client.due_date, "is_supplier": bool(client.is_supplier),
+                         "opening_balances": {}},
+            )
             tx_id = uuid4()
+            transaction_local_id = str(tx_id)
             db.add(FinancialTransaction(
                 id=tx_id, store_id=ctx.store_id, client_id=client.id,
                 amount=payment.amount, currency=currency, kind="debt",
-                idempotency_key=f"pos:{sale_id}:debt",
+                idempotency_key=f"pos:{sale_id}:debt", legacy_tx_id=transaction_local_id,
                 created_by=ctx.user_id, note=f"POS nasiya · {receipt_no}",
+            ))
+            transaction_payload = {
+                "client_local_id": client.legacy_id,
+                "amount": str(payment.amount), "currency": currency, "kind": "debt",
+                "date": datetime.now().astimezone().isoformat(),
+                "note": f"POS nasiya · {receipt_no}", "status": "Faol",
+                "person_name": client.name, "person_phone": client.phone or "",
+                "is_supplier": bool(client.is_supplier), "sms_enabled": False,
+            }
+            db.add(SyncRecord(
+                store_id=ctx.store_id, entity_type="transaction", local_id=transaction_local_id,
+                payload=transaction_payload, version=1, is_deleted=False,
+            ))
+            db.add(SyncChange(
+                store_id=ctx.store_id, entity_type="transaction", local_id=transaction_local_id,
+                payload=transaction_payload, version=1, is_deleted=False,
             ))
             if client.phone and client.phone.strip():
                 db.add(SmsOutbox(
