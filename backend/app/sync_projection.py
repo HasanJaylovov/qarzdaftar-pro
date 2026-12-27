@@ -295,32 +295,32 @@ async def project_sync_operation(
                 domain_id = str(row.id)
             else:
                 register_id = payload.get("register_id")
-            if register_id:
-                register = await db.scalar(select(CashRegister).where(
-                    CashRegister.id == UUID(str(register_id)),
-                    CashRegister.store_id == store_id,
-                    CashRegister.is_active.is_(True),
-                ))
-            else:
-                register = await db.scalar(select(CashRegister).where(
-                    CashRegister.store_id == store_id,
-                    CashRegister.is_default.is_(True),
-                    CashRegister.is_active.is_(True),
-                ))
-            if register is None and not register_id:
-                # Compatibility for stores created before multi-register onboarding
-                # and for test/seeded stores: create the store's default register once.
-                register = CashRegister(
-                    store_id=store_id,
-                    name="Asosiy kassa",
-                    is_default=True,
-                    is_active=True,
-                    created_by=actor_user_id,
-                )
-                db.add(register)
-                await db.flush()
-            if register is None:
-                raise ValueError("Selected cash register is unavailable or inactive")
+                if register_id:
+                    register = await db.scalar(select(CashRegister).where(
+                        CashRegister.id == UUID(str(register_id)),
+                        CashRegister.store_id == store_id,
+                        CashRegister.is_active.is_(True),
+                    ))
+                else:
+                    register = await db.scalar(select(CashRegister).where(
+                        CashRegister.store_id == store_id,
+                        CashRegister.is_default.is_(True),
+                        CashRegister.is_active.is_(True),
+                    ))
+                if register is None and not register_id:
+                    # Compatibility for stores created before multi-register onboarding
+                    # and for test/seeded stores: create the store's default register once.
+                    register = CashRegister(
+                        store_id=store_id,
+                        name="Asosiy kassa",
+                        is_default=True,
+                        is_active=True,
+                        created_by=actor_user_id,
+                    )
+                    db.add(register)
+                    await db.flush()
+                if register is None:
+                    raise ValueError("Selected cash register is unavailable or inactive")
                 row = CashEntry(
                     store_id=store_id, register_id=register.id, local_id=scoped_local_id,
                     amount=_decimal(payload, "amount"), currency=payload["currency"],
