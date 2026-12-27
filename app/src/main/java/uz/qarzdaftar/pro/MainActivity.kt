@@ -965,19 +965,34 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         // was removed by an older app build, or whose mapping stores tx_id
                         // instead of SQLite id. Resolve the actual row before deciding to skip.
                         val clientSyncId = payload.optString("client_local_id")
+                        val clientSourceDeviceId = payload.optString("client_source_device_id")
+                        val clientSourceLocalId = payload.optString("client_source_local_id")
+                        val clientLegacyLocalId = payload.optString("client_legacy_local_id")
+                        val clientLookupDeviceId = when {
+                            clientSourceDeviceId.isNotBlank() && clientSourceLocalId.isNotBlank() -> clientSourceDeviceId
+                            clientLegacyLocalId.isNotBlank() -> "legacy"
+                            else -> remoteDeviceId
+                        }
+                        val clientLookupLocalId = when {
+                            clientSourceDeviceId.isNotBlank() && clientSourceLocalId.isNotBlank() -> clientSourceLocalId
+                            clientLegacyLocalId.isNotBlank() -> clientLegacyLocalId
+                            else -> clientSyncId
+                        }
                         val personName = payload.optString("person_name_snapshot", payload.optString("person_name"))
                         val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone"))
                         val isSupplier = payload.optBoolean("is_supplier")
 
-                        val clientIdentity = if (currentDeviceId.isNotBlank() && remoteDeviceId == currentDeviceId) {
+                        val clientIdentity = if (
+                            currentDeviceId.isNotBlank() && clientLookupDeviceId == currentDeviceId
+                        ) {
                             db.rawQuery(
                                 "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
-                                arrayOf(clientSyncId)
+                                arrayOf(clientLookupLocalId)
                             )
                         } else {
                             db.rawQuery(
                                 "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = 'client' AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
-                                arrayOf(remoteDeviceId, clientSyncId)
+                                arrayOf(clientLookupDeviceId, clientLookupLocalId)
                             )
                         }
                         var localClientId = if (clientIdentity.moveToFirst()) clientIdentity.getString(0) else null
