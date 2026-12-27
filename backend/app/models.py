@@ -301,9 +301,10 @@ class SyncEntityIdentity(Base):
 
 class SyncOperation(Base):
     __tablename__ = "sync_operations"
-    __table_args__ = (UniqueConstraint("store_id", "operation_id", name="uq_sync_operation_store_operation"),)
+    __table_args__ = (UniqueConstraint("store_id", "device_id", "operation_id", name="uq_sync_operation_store_device_operation"),)
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     store_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stores.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
     operation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     result: Mapped[dict] = mapped_column(__import__("sqlalchemy").JSON().with_variant(__import__("sqlalchemy").dialects.postgresql.JSONB(), "postgresql"), nullable=False)
