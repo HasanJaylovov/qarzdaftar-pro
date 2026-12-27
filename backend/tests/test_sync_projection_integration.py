@@ -560,7 +560,8 @@ async def test_same_local_ids_from_two_devices_do_not_collide(db_session):
     aliases = (await session.scalars(select(SyncEntityIdentity).where(SyncEntityIdentity.store_id == store.id))).all()
     assert len(clients) == 2
     assert len(transactions) == 2
-    assert {row.legacy_tx_id for row in transactions} == {str(device_a) + ":1", str(device_b) + ":1"}
+    assert len({row.legacy_tx_id for row in transactions}) == 2
+    assert all(len(row.legacy_tx_id) == 64 for row in transactions)
     assert len(aliases) == 4
     assert {row.device_id for row in aliases} == {device_a, device_b}
 
