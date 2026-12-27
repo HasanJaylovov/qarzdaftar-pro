@@ -766,11 +766,14 @@ async def pull_changes(
 
     sequence = _decode_cursor(cursor)
     query = select(SyncChange).where(SyncChange.store_id == ctx.store_id, SyncChange.id > sequence)
-    if entity_type:
+    # FastAPI supplies a parsed list at request time. Direct service-level
+    # calls (including integration tests) may retain the Query default object.
+    entity_filters = entity_type if isinstance(entity_type, list) else []
+    if entity_filters:
         allowed_types = {"client", "product", "transaction", "cash_entry", "employee"}
-        if any(item not in allowed_types for item in entity_type):
+        if any(item not in allowed_types for item in entity_filters):
             raise HTTPException(status_code=422, detail="Unsupported sync entity filter")
-        query = query.where(SyncChange.entity_type.in_(set(entity_type)))
+        query = query.where(SyncChange.entity_type.in_(set(entity_filters)))
     rows = await db.scalars(
         query.order_by(SyncChange.id.asc()).limit(limit + 1)
     )
