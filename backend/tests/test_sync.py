@@ -8,6 +8,7 @@ from app.routers.sync import (
     _decode_cursor,
     _encode_cursor,
     _request_hash,
+    _validate_operation_payload,
     _visible_to_role,
 )
 
@@ -67,16 +68,33 @@ def test_transaction_status_update_is_a_versioned_upsert():
     assert operation.payload["status"].startswith("O'chirildi")
 
 
-def test_sync_operation_rejects_oversized_payload():
-    with pytest.raises(ValidationError):
-        SyncOperationInput(
-            operation_id="e5a49f80-02f3-4e56-9e4a-0b0a8ec6a0c1",
-            entity_type="client",
-            local_id="17",
-            action="upsert",
-            expected_version=0,
-            payload={"notes": "x" * 66000},
-        )
+def test_sync_operation_payload_validation_is_per_operation():
+    operation = SyncOperationInput(
+        operation_id="e5a49f80-02f3-4e56-9e4a-0b0a8ec6a0c1",
+        entity_type="client",
+        local_id="17",
+        action="upsert",
+        expected_version=0,
+        payload={"notes": "x" * 66000},
+    )
+    assert _validate_operation_payload(operation) == "Sync payload must not exceed 64 KiB"
+
+
+def test_invalid_cash_entry_payload_is_reported_without_rejecting_batch_model():
+    operation = SyncOperationInput(
+        operation_id="e5a49f80-02f3-4e56-9e4a-0b0a8ec6a0c2",
+        entity_type="cash_entry",
+        local_id="qf-cash-entry",
+        action="upsert",
+        expected_version=0,
+        payload={
+            "direction": "in",
+            "category": "X" * 81,
+            "amount": "100",
+            "currency": "UZS",
+        },
+    )
+    assert _validate_operation_payload(operation) == "category must contain at most 80 characters"
 
 
 
