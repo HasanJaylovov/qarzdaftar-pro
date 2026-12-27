@@ -70,6 +70,7 @@ async def project_sync_operation(
     action: str,
     payload: dict,
     device_id: UUID | None = None,
+    allow_legacy_identity: bool = False,
 ) -> None:
     """Project a validated sync document into the tenant's relational domain tables.
 
@@ -96,8 +97,13 @@ async def project_sync_operation(
         client_query = select(Client).where(Client.store_id == store_id, Client.is_active.is_(True))
         if client_domain_id:
             client_query = client_query.where(Client.id == UUID(client_domain_id))
+        elif allow_legacy_identity:
+            client_query = client_query.where(or_(
+                Client.legacy_id == scoped_local_id,
+                Client.legacy_id == client_local_id,
+            ))
         else:
-            client_query = client_query.where(Client.legacy_id == f"{source_device_id}:{client_local_id}")
+            client_query = client_query.where(Client.legacy_id == scoped_local_id)
         client = await db.scalar(client_query.with_for_update())
         if client is None:
             raise ValueError(
@@ -114,6 +120,11 @@ async def project_sync_operation(
         ]
         if transaction_domain_id:
             transaction_conditions.append(FinancialTransaction.id == UUID(transaction_domain_id))
+        if allow_legacy_identity:
+            transaction_conditions.extend([
+                FinancialTransaction.legacy_tx_id == local_id,
+                FinancialTransaction.idempotency_key == f"sync:transaction:{local_id}",
+            ])
         existing_transaction = await db.scalar(select(FinancialTransaction).where(
             FinancialTransaction.store_id == store_id,
             or_(*transaction_conditions),
@@ -184,6 +195,11 @@ async def project_sync_operation(
         row_query = select(model).where(model.store_id == store_id)
         if mapped_domain_id:
             row_query = row_query.where(model.id == UUID(mapped_domain_id))
+        elif allow_legacy_identity:
+            row_query = row_query.where(or_(
+                getattr(model, identity_field) == identity_value,
+                getattr(model, identity_field) == local_id,
+            ))
         else:
             row_query = row_query.where(getattr(model, identity_field) == identity_value)
         row = await db.scalar(row_query.with_for_update())
