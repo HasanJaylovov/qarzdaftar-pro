@@ -1384,58 +1384,100 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     fun clearAllDebtsForPerson(personName: String, personPhone: String, isSupplier: Boolean, targetCurrency: String = "ALL"): Pair<Long, Long> {
         val db = writableDatabase
         val supFlag = if (isSupplier) 1 else 0
-        val delTime = nowStr()
+        val clearedAt = nowStr()
 
-        var clearedUzs = 0L
-        var clearedUsd = 0L
-        val c = db.rawQuery("SELECT id, bal_uzs, bal_usd FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(personName, supFlag.toString()))
-        if (c.moveToFirst()) {
-            val clientId = c.getInt(0)
-            val balUzs = c.getLong(1)
-            val balUsd = c.getDouble(2).toLong()
+        val cleared = inDatabaseTransaction(db) {
+            val clientCursor = db.rawQuery(
+                "SELECT id, bal_uzs, bal_usd, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
+                arrayOf(personName, supFlag.toString())
+            )
+            if (!clientCursor.moveToFirst()) {
+                clientCursor.close()
+                return@inDatabaseTransaction Pair(0L, 0L)
+            }
+
+            val clientId = clientCursor.getLong(0)
+            val balanceUzs = clientCursor.getLong(1)
+            val balanceUsd = clientCursor.getDouble(2).toLong()
+            val wasSynced = clientCursor.getInt(3) == 1
+            clientCursor.close()
+
+            val clearedUzs = if (targetCurrency == "USD") 0L else
+                if (balanceUzs == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(balanceUzs)
+            val clearedUsd = if (targetCurrency == "UZS") 0L else
+                if (balanceUsd == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(balanceUsd)
+
             if (targetCurrency == "UZS") {
-                clearedUzs = Math.abs(balUzs)
                 db.execSQL("UPDATE clients SET bal_uzs = 0 WHERE id = ?", arrayOf<Any>(clientId))
             } else if (targetCurrency == "USD") {
-                clearedUsd = Math.abs(balUsd)
                 db.execSQL("UPDATE clients SET bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
             } else {
-                clearedUzs = Math.abs(balUzs)
-                clearedUsd = Math.abs(balUsd)
-                db.execSQL("UPDATE clients SET bal_usd = 0, bal_uzs = 0 WHERE id = ?", arrayOf<Any>(clientId))
+                db.execSQL("UPDATE clients SET bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
             }
-        }
-        c.close()
 
-        val newStatus = "To'liq to'landi / O'chirildi ($delTime)"
-        if (targetCurrency == "ALL") {
-            db.execSQL(
-                "UPDATE transactions SET status = ? WHERE person_name = ? AND is_supplier = ? AND status = 'Faol'",
-                arrayOf<Any>(newStatus, personName, supFlag)
-            )
-        } else {
-            db.execSQL(
-                "UPDATE transactions SET status = ? WHERE person_name = ? AND is_supplier = ? AND currency = ? AND status = 'Faol'",
-                arrayOf<Any>(newStatus, personName, supFlag, targetCurrency)
-            )
-        }
+            val status = "To'liq yopildi ($clearedAt)"
+            val activeCursor = if (targetCurrency == "ALL") {
+                db.rawQuery(
+                    "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND status = 'Faol' ORDER BY id ASC",
+                    arrayOf(personName, supFlag.toString())
+                )
+            } else {
+                db.rawQuery(
+                    "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND currency = ? AND status = 'Faol' ORDER BY id ASC",
+                    arrayOf(personName, supFlag.toString(), targetCurrency)
+                )
+            }
+            val activeTxIds = mutableListOf<String>()
+            while (activeCursor.moveToNext()) {
+                activeCursor.getString(0)?.takeIf { it.isNotBlank() }?.let(activeTxIds::add)
+            }
+            activeCursor.close()
+            activeTxIds.forEach { txId ->
+                db.execSQL("UPDATE transactions SET status = ? WHERE tx_id = ?", arrayOf<Any>(status, txId))
+            }
 
-        if (clearedUzs > 0L) {
-            val payTxId = (if (isSupplier) "ST-FULL-" else "D-FULL-") + (100000 + Random().nextInt(900000))
-            insertTxDirect(payTxId, "Kirim", personName, personPhone, clearedUzs, "UZS", delTime, "", "To'liq hamma summani berdi (UZS yopildi)", "To'liq yopildi ($delTime)", isSupplier)
-            val catName = if (isSupplier) "Ta'minotchi to'liq yopildi: $personName" else "Qarz to'liq yopildi: $personName"
-            db.execSQL("INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, 'UZS', 'Naqd', ?, 'To''liq qarzni berdi (UZS)', 'Avto')", arrayOf<Any>(catName, clearedUzs, delTime))
-        }
+            val settlementTxIds = mutableListOf<String>()
+            fun addSettlement(balance: Long, currency: String) {
+                if (balance == 0L) return
+                val amount = if (balance == Long.MIN_VALUE) Long.MAX_VALUE else kotlin.math.abs(balance)
+                // Chiqim reduces a positive balance; Kirim offsets a negative customer balance.
+                val kind = if (balance < 0L) "Kirim" else "Chiqim"
+                val txId = "QF-CLEAR-${UUID.randomUUID()}"
+                db.execSQL(
+                    "INSERT INTO transactions (tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)",
+                    arrayOf<Any>(
+                        txId, kind, personName, personPhone, amount, currency, clearedAt,
+                        "Barcha qarzlarni yopish ($currency)", "To'liq yopildi", supFlag
+                    )
+                )
+                settlementTxIds.add(txId)
 
-        if (clearedUsd > 0L) {
-            val payTxIdUsd = (if (isSupplier) "ST-USD-" else "D-USD-") + (100000 + Random().nextInt(900000))
-            insertTxDirect(payTxIdUsd, "Kirim", personName, personPhone, clearedUsd, "USD", delTime, "", "To'liq hamma summani berdi (USD yopildi)", "To'liq yopildi ($delTime)", isSupplier)
-            val catNameUsd = if (isSupplier) "Ta'minotchi yopildi (USD): $personName" else "Qarz yopildi (USD): $personName"
-            db.execSQL("INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, 'USD', 'Naqd', ?, 'To''liq qarzni berdi (USD)', 'Avto')", arrayOf<Any>(catNameUsd, clearedUsd, delTime))
+                val category = if (isSupplier) "Ta'minotchi to'liq yopildi: $personName"
+                    else "Qarz to'liq yopildi: $personName"
+                db.execSQL(
+                    "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES (?, ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
+                    arrayOf<Any>(kind, category, amount, currency, clearedAt, "Barcha qarzlarni yopish")
+                )
+                val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+                enqueueCashEntrySync(db, cashId)
+            }
+
+            if (targetCurrency != "USD") addSettlement(balanceUzs, "UZS")
+            if (targetCurrency != "UZS") addSettlement(balanceUsd, "USD")
+
+            if (wasSynced) recalculateSyncedClientBalance(db, clientId.toString())
+
+            // Queue the final client snapshot first, so the server has the customer
+            // before it receives the status updates and compensating ledger entries.
+            enqueueClientSync(db, clientId)
+            activeTxIds.forEach { txId -> enqueueTransactionSync(db, txId, smsEnabled = false) }
+            settlementTxIds.forEach { txId -> enqueueTransactionSync(db, txId, smsEnabled = false) }
+
+            Pair(clearedUzs, clearedUsd)
         }
 
         onDataChangedCallback?.invoke()
-        return Pair(clearedUzs, clearedUsd)
+        return cleared
     }
 
     fun markTransactionDeletedAndRevertBalance(tx: TxRec) {
