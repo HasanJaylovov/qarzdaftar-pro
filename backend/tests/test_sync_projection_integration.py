@@ -434,7 +434,9 @@ async def test_push_accepts_versioned_transaction_status_update(db_session):
         select(func.count()).select_from(FinancialTransaction)
     ) == 1
     transaction = await session.scalar(select(FinancialTransaction).where(
-        FinancialTransaction.legacy_tx_id == "status-route-tx"
+        FinancialTransaction.legacy_tx_id == hashlib.sha256(
+            f"{device_id}:status-route-tx".encode("utf-8")
+        ).hexdigest()
     ))
     assert transaction.status == "O'chirildi"
 
