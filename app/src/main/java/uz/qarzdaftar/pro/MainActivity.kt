@@ -1329,10 +1329,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val isSyncedBalance = clientCursor.getInt(4) == 1
             clientCursor.close()
 
-            // Clear the due-date profile field before its first queued snapshot.
+            // Update the local profile now; queue its final snapshot only after all
+            // compensating ledger rows and zero balances have been committed below.
             db.execSQL("UPDATE clients SET due_date = '' WHERE id = ?", arrayOf<Any>(clientId))
-            // Queue the customer profile first so all transaction operations can resolve it.
-            enqueueClientSync(db, clientId)
 
             // Close the old rows on the server as well. They remain in the audit history.
             val activeTx = db.rawQuery(
@@ -1345,8 +1344,10 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val closedStatus = "To'liq yopildi ($closedAt)"
             txIds.forEach { txId ->
                 db.execSQL("UPDATE transactions SET status = ? WHERE tx_id = ?", arrayOf<Any>(closedStatus, txId))
-                enqueueTransactionSync(db, txId, smsEnabled = false)
             }
+
+            val settlementTxIds = mutableListOf<String>()
+            val settlementCashIds = mutableListOf<Long>()
 
             // A compensating ledger entry brings each currency balance to zero.
             // Negative balance means the customer owes the shop (Kirim/payment closes it).
@@ -1360,7 +1361,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     arrayOf<Any>(txId, kind, personName, phone, amount, currency, closedAt,
                         "Barcha qarzlarni yopish ($currency)", "To'liq yopildi", supFlag)
                 )
-                enqueueTransactionSync(db, txId, smsEnabled = false)
+                settlementTxIds.add(txId)
 
                 // Mirror both directions in the cash ledger. A positive customer
                 // balance is settled as an outgoing cash movement, not just a transaction.
@@ -1370,13 +1371,20 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     arrayOf<Any>(kind, category, amount, currency, closedAt, "Barcha qarzlarni yopish")
                 )
                 val cashId = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
-                enqueueCashEntrySync(db, cashId)
+                settlementCashIds.add(cashId)
             }
             addSettlement(balanceUzs, "UZS")
             addSettlement(balanceUsd, "USD")
 
             db.execSQL("UPDATE clients SET bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
             if (isSyncedBalance) recalculateSyncedClientBalance(db, clientId.toString())
+
+            // Outbox order is intentional: final client snapshot first, then
+            // status changes, settlement transactions, and their cash-ledger rows.
+            enqueueClientSync(db, clientId)
+            txIds.forEach { txId -> enqueueTransactionSync(db, txId, smsEnabled = false) }
+            settlementTxIds.forEach { txId -> enqueueTransactionSync(db, txId, smsEnabled = false) }
+            settlementCashIds.forEach { cashId -> enqueueCashEntrySync(db, cashId) }
         }
         onDataChangedCallback?.invoke()
     }
