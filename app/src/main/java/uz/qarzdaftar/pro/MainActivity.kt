@@ -361,6 +361,22 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val wasQueued = queued.moveToFirst()
         queued.close()
         if (wasSynced || wasQueued) {
+            // A legacy numeric/server ID can already be assigned to a different local
+            // row after an earlier import. Detect this before insertOrThrow so the
+            // user sees the exact conflicting identity instead of a generic UNIQUE error.
+            val collision = db.rawQuery(
+                "SELECT local_row_id FROM sync_local_identity WHERE entity_type = ? AND sync_local_id = ? AND local_row_id <> ? LIMIT 1",
+                arrayOf(entityType, localRowId, localRowId)
+            )
+            val conflictingLocalRowId = if (collision.moveToFirst()) collision.getString(0) else null
+            collision.close()
+            if (!conflictingLocalRowId.isNullOrBlank()) {
+                throw IllegalStateException(
+                    "Sync identity collision: entity=$entityType, localRowId=$localRowId, " +
+                        "alreadyAssignedToLocalRow=$conflictingLocalRowId. " +
+                        "No debt or cash history was changed. Identity repair is required."
+                )
+            }
             val values = ContentValues().apply {
                 put("entity_type", entityType)
                 put("local_row_id", localRowId)
