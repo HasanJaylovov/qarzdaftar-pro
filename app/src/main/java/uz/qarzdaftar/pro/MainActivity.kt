@@ -412,7 +412,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         // A numeric SQLite ID such as "1" is only unique inside one phone. Give each
         // local record a persistent UUID identity before it reaches the shared store feed.
         val syncLocalId = getOrCreateSyncLocalId(db, entityType, localId)
-        if (entityType == "transaction" && payload.has("client_local_id")) {
+        if (entityType == "transaction" && payload.has("client_local_id") &&
+            !payload.has("client_source_device_id") && !payload.has("client_legacy_local_id")
+        ) {
             val localClientId = payload.optString("client_local_id")
             if (localClientId.isNotBlank()) {
                 payload.put("client_local_id", getOrCreateSyncLocalId(db, "client", localClientId))
