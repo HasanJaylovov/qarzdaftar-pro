@@ -659,3 +659,36 @@ async def test_push_and_pull_keep_same_local_ids_scoped_to_each_device(db_sessio
     )
     assert len(pulled.changes) == 4
     assert {change.source_device_id for change in pulled.changes} == {device_a, device_b}
+
+
+@pytest.mark.asyncio
+async def test_cashier_does_not_claim_legacy_owner_sync_identity(db_session):
+    session, store, user = db_session
+    device_id = uuid4()
+    session.add(SyncDevice(
+        store_id=store.id, device_id=device_id, user_id=user.id,
+        app_version="25.0", device_name="Cashier device",
+    ))
+    legacy_client = Client(store_id=store.id, legacy_id="1", name="Legacy owner customer", phone="+998901234567")
+    session.add(legacy_client)
+    session.add(SyncRecord(
+        store_id=store.id, device_id=None, entity_type="client", local_id="1",
+        payload={"name": "Legacy owner customer", "phone": "+998901234567"},
+        version=1, is_deleted=False,
+    ))
+    await session.commit()
+    ctx = TenantContext(user_id=user.id, store_id=store.id, role="cashier", permissions="{}")
+    operation = SyncOperationInput(
+        operation_id=uuid4(), entity_type="client", local_id="1",
+        action="upsert", expected_version=0,
+        payload={"name": "Different cashier customer", "phone": "+998909876543"},
+    )
+    response = await push_changes(PushRequest(device_id=device_id, operations=[operation]), ctx, session)
+    assert response.results[0].status == "accepted"
+    records = (await session.scalars(select(SyncRecord).where(SyncRecord.store_id == store.id))).all()
+    assert len(records) == 2
+    assert any(row.device_id is None and row.local_id == "1" for row in records)
+    assert any(row.device_id == device_id and row.local_id == "1" for row in records)
+    clients = (await session.scalars(select(Client).where(Client.store_id == store.id))).all()
+    assert len(clients) == 2
+    assert legacy_client.name == "Legacy owner customer"
