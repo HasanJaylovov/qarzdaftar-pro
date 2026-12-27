@@ -778,6 +778,45 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         onDataChangedCallback?.invoke()
     }
 
+    private fun saveRemoteSyncAlias(
+        db: SQLiteDatabase,
+        entityType: String,
+        remoteDeviceId: String,
+        remoteLocalId: String,
+        localRowId: String
+    ) {
+        if (remoteDeviceId.isBlank() || remoteLocalId.isBlank() || localRowId.isBlank()) return
+        val existing = db.rawQuery(
+            "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = ? AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
+            arrayOf(entityType, remoteDeviceId, remoteLocalId)
+        )
+        val assignedLocalId = if (existing.moveToFirst()) existing.getString(0) else null
+        existing.close()
+        if (!assignedLocalId.isNullOrBlank() && assignedLocalId != localRowId) {
+            throw IllegalStateException(
+                "Remote identity collision: entity=$entityType, device=$remoteDeviceId, " +
+                    "remoteId=$remoteLocalId, existingLocalRow=$assignedLocalId, incomingLocalRow=$localRowId"
+            )
+        }
+        if (assignedLocalId.isNullOrBlank()) {
+            db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
+                put("entity_type", entityType)
+                put("remote_device_id", remoteDeviceId)
+                put("remote_local_id", remoteLocalId)
+                put("local_row_id", localRowId)
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        val verify = db.rawQuery(
+            "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = ? AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
+            arrayOf(entityType, remoteDeviceId, remoteLocalId)
+        )
+        val verifiedLocalId = if (verify.moveToFirst()) verify.getString(0) else null
+        verify.close()
+        if (verifiedLocalId != localRowId) {
+            throw IllegalStateException("Unable to persist remote identity alias for $entityType/$remoteLocalId")
+        }
+    }
+
     fun applyRemoteSyncChanges(changes: JSONArray) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
@@ -871,9 +910,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             localMatchId!!
                         }
                         recalculateSyncedClientBalance(db, localId)
-                        db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
-                            put("entity_type", entityType); put("local_row_id", localId); put("remote_device_id", remoteDeviceId); put("remote_local_id", remoteId)
-                        }, SQLiteDatabase.CONFLICT_REPLACE)
+                        saveRemoteSyncAlias(db, entityType, remoteDeviceId, remoteId, localId)
                     }
                     "product" -> {
                         val values = ContentValues().apply {
@@ -888,9 +925,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         }
                         val localId = if (mappedLocalId.isNullOrBlank()) db.insertOrThrow("products", null, values).toString()
                             else { db.update("products", values, "id = ?", arrayOf(mappedLocalId)); mappedLocalId }
-                        db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
-                            put("entity_type", entityType); put("local_row_id", localId); put("remote_device_id", remoteDeviceId); put("remote_local_id", remoteId)
-                        }, SQLiteDatabase.CONFLICT_REPLACE)
+                        saveRemoteSyncAlias(db, entityType, remoteDeviceId, remoteId, localId)
                     }
                     "transaction" -> {
                         // A pull can encounter an existing identity mapping whose local row
@@ -946,12 +981,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         }
 
                         if (!clientSyncId.isNullOrBlank()) {
-                            db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
-                                put("entity_type", "client")
-                                put("local_row_id", localClientId)
-                                put("remote_device_id", remoteDeviceId)
-                                put("remote_local_id", clientSyncId)
-                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                            saveRemoteSyncAlias(db, "client", remoteDeviceId, clientSyncId, localClientId)
                         }
 
                         // Resolve by both mapped SQLite id and stable remote tx_id. Never
@@ -970,11 +1000,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                     "id = ?", arrayOf(existingRowId))
                             }
                             if (mappedLocalId.isNullOrBlank()) {
-                                db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
-                                    put("entity_type", entityType)
-                                    put("local_row_id", existingRowId)
-                                    put("remote_device_id", remoteDeviceId); put("remote_local_id", remoteId)
-                                }, SQLiteDatabase.CONFLICT_REPLACE)
+                                saveRemoteSyncAlias(db, entityType, remoteDeviceId, remoteId, existingRowId)
                             }
                         } else {
                             val localKind = if (payload.optString("kind") == "debt") "Chiqim" else "Kirim"
@@ -992,11 +1018,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                 put("is_supplier", if (isSupplier) 1 else 0)
                             }
                             val localRowId = db.insertOrThrow("transactions", null, values).toString()
-                            db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
-                                put("entity_type", entityType)
-                                put("local_row_id", localRowId)
-                                put("remote_device_id", remoteDeviceId); put("remote_local_id", remoteId)
-                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                            saveRemoteSyncAlias(db, entityType, remoteDeviceId, remoteId, localRowId)
                         }
 
                         // Recompute even for an already-mapped row. The previous path only
@@ -1016,9 +1038,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                 put("creator", payload.optString("creator_label", "Sinxronlangan"))
                             }
                             val localId = db.insertOrThrow("kassa", null, values).toString()
-                            db.insertWithOnConflict("sync_remote_alias", null, ContentValues().apply {
-                                put("entity_type", entityType); put("local_row_id", localId); put("remote_device_id", remoteDeviceId); put("remote_local_id", remoteId)
-                            }, SQLiteDatabase.CONFLICT_REPLACE)
+                            saveRemoteSyncAlias(db, entityType, remoteDeviceId, remoteId, localId)
                         }
                     }
                 }
