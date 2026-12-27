@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision = "0005_device_scoped_sync_receipts"
-down_revision = "0004_device_scoped_sync"
+down_revision = "0012_merge_device_sync_heads"
 branch_labels = None
 depends_on = None
 
