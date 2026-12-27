@@ -19,11 +19,12 @@ android {
     }
 
     defaultConfig {
-        applicationId "uz.qarzdaftar.pro"
+        // Separate package lets the migration build coexist with the installed legacy app.
+        applicationId "uz.qarzdaftar.pro.migration"
         minSdk 24
         targetSdk 34
-        versionCode 257
-        versionName "25.7-SessionRecoverySyncDiagnostics"
+        versionCode 258
+        versionName "25.8-ParallelInstallMigration"
         buildConfigField "String", "API_BASE_URL", '"' + qarzfyApiBaseUrl + '"'
     }
 
