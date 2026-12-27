@@ -597,6 +597,30 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             // Historical backfill must never resend SMS notifications for old debts.
             .put("sms_enabled", smsEnabled && ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
         c.close()
+
+        // A customer pulled from another phone has a device-scoped remote alias,
+        // not necessarily a local outbound identity. Send that exact reference so
+        // the server attaches the debt to the same customer even when phone is blank.
+        val clientAlias = db.rawQuery(
+            "SELECT remote_device_id, remote_local_id FROM sync_remote_alias " +
+                "WHERE entity_type = 'client' AND local_row_id = ? " +
+                "ORDER BY CASE WHEN remote_device_id = 'legacy' THEN 1 ELSE 0 END LIMIT 1",
+            arrayOf(clientId)
+        )
+        if (clientAlias.moveToFirst()) {
+            val sourceDeviceId = clientAlias.getString(0) ?: ""
+            val sourceLocalId = clientAlias.getString(1) ?: ""
+            if (sourceDeviceId == "legacy") {
+                payload.put("client_legacy_local_id", sourceLocalId)
+            } else if (sourceDeviceId.isNotBlank() && sourceLocalId.isNotBlank()) {
+                payload.put("client_source_device_id", sourceDeviceId)
+                payload.put("client_source_local_id", sourceLocalId)
+            }
+        } else {
+            // Locally created customers must reach the server before their ledger rows.
+            enqueueClientSync(db, clientId.toLong())
+        }
+        clientAlias.close()
         enqueueSyncOperation(db, "transaction", txId, payload)
     }
 
