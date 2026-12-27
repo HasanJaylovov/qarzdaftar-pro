@@ -93,7 +93,38 @@ async def project_sync_operation(
         if action != "upsert":
             raise ValueError("Financial transactions must be reversed, not deleted")
         client_local_id = payload["client_local_id"]
-        client_domain_id = await _resolve_domain_id(db, store_id, source_device_id, "client", client_local_id)
+        client_domain_id = None
+
+        # A cashier may transact against a customer originally created on the
+        # owner's phone. Resolve the explicit source-device alias first; this is
+        # exact even when the customer has no phone number.
+        client_source_device = payload.get("client_source_device_id")
+        client_source_local = payload.get("client_source_local_id")
+        client_legacy_local = payload.get("client_legacy_local_id")
+        if client_source_device and client_source_local:
+            try:
+                referenced_device_id = UUID(str(client_source_device))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("client_source_device_id must be a valid device UUID") from exc
+            client_domain_id = await _resolve_domain_id(
+                db, store_id, referenced_device_id, "client", str(client_source_local)
+            )
+            if not client_domain_id:
+                raise ValueError("Referenced customer identity is not available on the server")
+        elif client_legacy_local:
+            legacy_client_id = await db.scalar(select(Client.id).where(
+                Client.store_id == store_id,
+                Client.legacy_id == str(client_legacy_local),
+                Client.is_active.is_(True),
+            ).with_for_update())
+            if legacy_client_id is None:
+                raise ValueError("Referenced legacy customer is not available on the server")
+            client_domain_id = str(legacy_client_id)
+        else:
+            client_domain_id = await _resolve_domain_id(
+                db, store_id, source_device_id, "client", client_local_id
+            )
+
         client_query = select(Client).where(Client.store_id == store_id, Client.is_active.is_(True))
         if client_domain_id:
             client_query = client_query.where(Client.id == UUID(client_domain_id))
