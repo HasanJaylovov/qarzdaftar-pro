@@ -417,7 +417,21 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         ) {
             val localClientId = payload.optString("client_local_id")
             if (localClientId.isNotBlank()) {
-                payload.put("client_local_id", getOrCreateSyncLocalId(db, "client", localClientId))
+                // A customer pulled from another phone has a remote alias, not a
+                // canonical local sync identity. Carry that source identity with the
+                // transaction so the server can resolve customers even without a phone.
+                val remoteClient = db.rawQuery(
+                    "SELECT remote_device_id, remote_local_id FROM sync_remote_alias WHERE entity_type = 'client' AND local_row_id = ? ORDER BY remote_device_id, remote_local_id LIMIT 1",
+                    arrayOf(localClientId)
+                )
+                if (remoteClient.moveToFirst()) {
+                    payload.put("client_source_device_id", remoteClient.getString(0))
+                    payload.put("client_source_local_id", remoteClient.getString(1))
+                    payload.put("client_local_id", remoteClient.getString(1))
+                } else {
+                    payload.put("client_local_id", getOrCreateSyncLocalId(db, "client", localClientId))
+                }
+                remoteClient.close()
             }
         }
         if (entityType == "cash_entry" && !payload.has("register_id")) {
