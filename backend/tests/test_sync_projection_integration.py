@@ -694,3 +694,70 @@ async def test_cashier_does_not_claim_legacy_owner_sync_identity(db_session):
     clients = (await session.scalars(select(Client).where(Client.store_id == store.id))).all()
     assert len(clients) == 2
     assert legacy_client.name == "Legacy owner customer"
+
+@pytest.mark.asyncio
+async def test_cashier_transaction_resolves_customer_from_owner_device_alias_without_phone(db_session):
+    session, store, user = db_session
+    owner_device, cashier_device = uuid4(), uuid4()
+    await _project(
+        session, store, user, device_id=owner_device,
+        entity_type="client", local_id="owner-client-17",
+        payload={"name": "No Phone Customer", "phone": "", "is_supplier": False},
+    )
+    await _project(
+        session, store, user, device_id=cashier_device,
+        entity_type="transaction", local_id="cashier-tx-17",
+        payload={
+            "client_local_id": "cashier-local-client-9",
+            "client_source_device_id": str(owner_device),
+            "client_source_local_id": "owner-client-17",
+            "kind": "debt", "amount": "45000", "currency": "UZS",
+            "status": "Faol", "person_name": "No Phone Customer",
+            "person_phone": "", "is_supplier": False, "sms_enabled": False,
+        },
+    )
+    await session.commit()
+
+    clients = (await session.scalars(
+        select(Client).where(Client.store_id == store.id)
+    )).all()
+    transaction = await session.scalar(select(FinancialTransaction).where(
+        FinancialTransaction.store_id == store.id
+    ))
+    assert len(clients) == 1
+    assert transaction is not None
+    assert transaction.client_id == clients[0].id
+
+
+@pytest.mark.asyncio
+async def test_cashier_transaction_resolves_legacy_customer_alias(db_session):
+    session, store, user = db_session
+    cashier_device = uuid4()
+    legacy_client = Client(
+        store_id=store.id, legacy_id="legacy-client-5",
+        name="Legacy No Phone", phone=None, is_supplier=False,
+    )
+    session.add(legacy_client)
+    await session.flush()
+    await _project(
+        session, store, user, device_id=cashier_device,
+        entity_type="transaction", local_id="cashier-legacy-tx",
+        payload={
+            "client_local_id": "cashier-local-client-5",
+            "client_legacy_local_id": "legacy-client-5",
+            "kind": "debt", "amount": "12000", "currency": "UZS",
+            "status": "Faol", "person_name": "Legacy No Phone",
+            "person_phone": "", "is_supplier": False, "sms_enabled": False,
+        },
+    )
+    await session.commit()
+
+    clients = (await session.scalars(
+        select(Client).where(Client.store_id == store.id)
+    )).all()
+    transaction = await session.scalar(select(FinancialTransaction).where(
+        FinancialTransaction.store_id == store.id
+    ))
+    assert len(clients) == 1
+    assert transaction is not None
+    assert transaction.client_id == legacy_client.id
