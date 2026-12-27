@@ -21,6 +21,7 @@ from app.models import (
     Store,
     SyncChange,
     SyncDevice,
+    SyncEntityIdentity,
     SyncOperation,
     SyncRecord,
     User,
@@ -59,13 +60,14 @@ async def db_session():
     await engine.dispose()
 
 
-async def _project(session, store, user, *, entity_type, local_id, payload, action="upsert"):
+async def _project(session, store, user, *, entity_type, local_id, payload, action="upsert", device_id=None):
     operation_id = uuid4()
     await project_sync_operation(
         session,
         store_id=store.id,
         actor_user_id=user.id,
         operation_id=operation_id,
+        device_id=device_id,
         entity_type=entity_type,
         local_id=local_id,
         action=action,
@@ -529,3 +531,58 @@ async def test_device_registered_to_another_user_cannot_sync(db_session):
     with pytest.raises(HTTPException) as pull_error:
         await pull_changes(device_id=device_id, cursor="", limit=100, ctx=ctx, db=session)
     assert pull_error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_same_local_ids_from_two_devices_do_not_collide(db_session):
+    session, store, user = db_session
+    device_a, device_b = uuid4(), uuid4()
+    for device_id, phone, person, amount in (
+        (device_a, "+998901111111", "Cashier A customer", "1000"),
+        (device_b, "+998902222222", "Cashier B customer", "2000"),
+    ):
+        await _project(
+            session, store, user, device_id=device_id,
+            entity_type="client", local_id="1",
+            payload={"name": person, "phone": phone, "sms_enabled": False},
+        )
+        await _project(
+            session, store, user, device_id=device_id,
+            entity_type="transaction", local_id="1",
+            payload={
+                "client_local_id": "1", "kind": "debt", "amount": amount,
+                "currency": "UZS", "status": "Faol", "sms_enabled": False,
+            },
+        )
+    await session.commit()
+    clients = (await session.scalars(select(Client).where(Client.store_id == store.id))).all()
+    transactions = (await session.scalars(select(FinancialTransaction).where(FinancialTransaction.store_id == store.id))).all()
+    aliases = (await session.scalars(select(SyncEntityIdentity).where(SyncEntityIdentity.store_id == store.id))).all()
+    assert len(clients) == 2
+    assert len(transactions) == 2
+    assert {row.legacy_tx_id for row in transactions} == {str(device_a) + ":1", str(device_b) + ":1"}
+    assert len(aliases) == 4
+    assert {row.device_id for row in aliases} == {device_a, device_b}
+
+
+@pytest.mark.asyncio
+async def test_two_devices_can_alias_the_same_customer_without_replacing_identity(db_session):
+    session, store, user = db_session
+    device_a, device_b = uuid4(), uuid4()
+    await _project(session, store, user, device_id=device_a, entity_type="client", local_id="1",
+                   payload={"name": "Existing Customer", "phone": "+998909991122"})
+    await _project(session, store, user, device_id=device_b, entity_type="client", local_id="77",
+                   payload={"name": "Existing Customer renamed", "phone": "+998909991122"})
+    await _project(session, store, user, device_id=device_b, entity_type="transaction", local_id="77",
+                   payload={"client_local_id": "77", "kind": "debt", "amount": "35000",
+                            "currency": "UZS", "status": "Faol", "sms_enabled": False})
+    await session.commit()
+    clients = (await session.scalars(select(Client).where(Client.store_id == store.id))).all()
+    aliases = (await session.scalars(select(SyncEntityIdentity).where(
+        SyncEntityIdentity.store_id == store.id, SyncEntityIdentity.entity_type == "client"
+    ))).all()
+    transaction = await session.scalar(select(FinancialTransaction).where(FinancialTransaction.store_id == store.id))
+    assert len(clients) == 1
+    assert len(aliases) == 2
+    assert aliases[0].domain_entity_id == aliases[1].domain_entity_id == str(clients[0].id)
+    assert transaction.client_id == clients[0].id
