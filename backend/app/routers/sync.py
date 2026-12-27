@@ -608,6 +608,7 @@ async def push_changes(
         prior = await db.scalar(
             select(SyncOperation).where(
                 SyncOperation.store_id == ctx.store_id,
+                SyncOperation.device_id == payload.device_id,
                 SyncOperation.operation_id == operation.operation_id,
             )
         )
@@ -720,6 +721,7 @@ async def push_changes(
         db.add(change)
         db.add(SyncOperation(
             store_id=ctx.store_id,
+            device_id=payload.device_id,
             operation_id=operation.operation_id,
             request_hash=digest,
             result=result_body,
