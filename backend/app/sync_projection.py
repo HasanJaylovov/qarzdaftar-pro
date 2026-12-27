@@ -283,8 +283,18 @@ async def project_sync_operation(
             domain_id = str(row.id)
         elif entity_type == "cash_entry":
             if row is not None:
-                raise ValueError("Cash entries are append-only and cannot be replaced")
-            register_id = payload.get("register_id")
+                if not allow_legacy_identity:
+                    raise ValueError("Cash entries are append-only and cannot be replaced")
+                if (
+                    row.amount != _decimal(payload, "amount")
+                    or row.currency != payload["currency"]
+                    or row.direction != payload["direction"]
+                    or row.category != payload["category"].strip()
+                ):
+                    raise ValueError("A legacy cash entry is immutable and does not match this operation")
+                domain_id = str(row.id)
+            else:
+                register_id = payload.get("register_id")
             if register_id:
                 register = await db.scalar(select(CashRegister).where(
                     CashRegister.id == UUID(str(register_id)),
@@ -311,17 +321,17 @@ async def project_sync_operation(
                 await db.flush()
             if register is None:
                 raise ValueError("Selected cash register is unavailable or inactive")
-            row = CashEntry(
-                store_id=store_id, register_id=register.id, local_id=scoped_local_id,
-                amount=_decimal(payload, "amount"), currency=payload["currency"],
-                direction=payload["direction"], category=payload["category"].strip(),
-                payment_type=payload.get("payment_type"), note=payload.get("note"),
-                occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
-                creator_label=payload.get("creator_label"), created_by=actor_user_id,
-            )
-            db.add(row)
-            await db.flush()
-            domain_id = str(row.id)
+                row = CashEntry(
+                    store_id=store_id, register_id=register.id, local_id=scoped_local_id,
+                    amount=_decimal(payload, "amount"), currency=payload["currency"],
+                    direction=payload["direction"], category=payload["category"].strip(),
+                    payment_type=payload.get("payment_type"), note=payload.get("note"),
+                    occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
+                    creator_label=payload.get("creator_label"), created_by=actor_user_id,
+                )
+                db.add(row)
+                await db.flush()
+                domain_id = str(row.id)
         else:  # employee
             legacy_id = scoped_local_id
             if payload.get("legacy_id") not in (None, "", local_id):
