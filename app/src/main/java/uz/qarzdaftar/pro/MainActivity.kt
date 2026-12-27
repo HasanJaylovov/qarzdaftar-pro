@@ -817,7 +817,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
     }
 
-    fun applyRemoteSyncChanges(changes: JSONArray) {
+    fun applyRemoteSyncChanges(changes: JSONArray, currentDeviceId: String = "") {
         val db = writableDatabase
         inDatabaseTransaction(db) {
             // Apply customer profiles before financial transactions, even if a server
@@ -842,10 +842,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 if (remoteId.isBlank()) continue
                 val version = change.optInt("version", 0)
                 val payload = change.optJSONObject("payload") ?: JSONObject()
-                val identityCursor = db.rawQuery(
-                    "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = ? AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
-                    arrayOf(entityType, remoteDeviceId, remoteId)
-                )
+                val identityCursor = if (currentDeviceId.isNotBlank() && remoteDeviceId == currentDeviceId) {
+                    db.rawQuery(
+                        "SELECT local_row_id FROM sync_local_identity WHERE entity_type = ? AND sync_local_id = ? LIMIT 1",
+                        arrayOf(entityType, remoteId)
+                    )
+                } else {
+                    db.rawQuery(
+                        "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = ? AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
+                        arrayOf(entityType, remoteDeviceId, remoteId)
+                    )
+                }
                 val mappedLocalId = if (identityCursor.moveToFirst()) identityCursor.getString(0) else null
                 identityCursor.close()
 
@@ -936,10 +943,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         val personPhone = payload.optString("person_phone_snapshot", payload.optString("person_phone"))
                         val isSupplier = payload.optBoolean("is_supplier")
 
-                        val clientIdentity = db.rawQuery(
-                            "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = 'client' AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
-                            arrayOf(remoteDeviceId, clientSyncId)
-                        )
+                        val clientIdentity = if (currentDeviceId.isNotBlank() && remoteDeviceId == currentDeviceId) {
+                            db.rawQuery(
+                                "SELECT local_row_id FROM sync_local_identity WHERE entity_type = 'client' AND sync_local_id = ? LIMIT 1",
+                                arrayOf(clientSyncId)
+                            )
+                        } else {
+                            db.rawQuery(
+                                "SELECT local_row_id FROM sync_remote_alias WHERE entity_type = 'client' AND remote_device_id = ? AND remote_local_id = ? LIMIT 1",
+                                arrayOf(remoteDeviceId, clientSyncId)
+                            )
+                        }
                         var localClientId = if (clientIdentity.moveToFirst()) clientIdentity.getString(0) else null
                         clientIdentity.close()
 
