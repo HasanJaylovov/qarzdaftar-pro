@@ -838,7 +838,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 if (entityType !in setOf("client", "product", "transaction", "cash_entry")) continue
                 val remoteId = change.optString("local_id")
                 val remoteDeviceId = change.optString("source_device_id").ifBlank { "legacy" }
-                val remoteTxId = remoteDeviceId + ":" + remoteId
+                val remoteTxId = if (remoteDeviceId == "legacy") remoteId else remoteDeviceId + ":" + remoteId
                 if (remoteId.isBlank()) continue
                 val version = change.optInt("version", 0)
                 val payload = change.optJSONObject("payload") ?: JSONObject()
