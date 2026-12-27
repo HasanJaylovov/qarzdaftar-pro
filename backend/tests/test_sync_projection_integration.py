@@ -1,3 +1,4 @@
+import hashlib
 import os
 from decimal import Decimal
 from uuid import uuid4
@@ -649,7 +650,8 @@ async def test_push_and_pull_keep_same_local_ids_scoped_to_each_device(db_sessio
     assert len(clients) == 2
     assert len(transactions) == 2
     assert {row.legacy_tx_id for row in transactions} == {
-        f"{device_a}:1", f"{device_b}:1",
+        hashlib.sha256(f"{device_a}:1".encode("utf-8")).hexdigest(),
+        hashlib.sha256(f"{device_b}:1".encode("utf-8")).hexdigest(),
     }
 
     pulled = await pull_changes(
