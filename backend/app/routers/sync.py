@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,17 +68,6 @@ class SyncOperationInput(BaseModel):
     expected_version: int = Field(ge=0)
     payload: dict = Field(default_factory=dict)
 
-    @model_validator(mode="after")
-    def validate_payload_size(self):
-        encoded = json.dumps(self.payload, ensure_ascii=False, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) > 65536:
-            raise ValueError("Sync payload must not exceed 64 KiB")
-        try:
-            validate_sync_payload(self.entity_type, self.action, self.payload)
-        except ValueError as exc:
-            raise ValueError(str(exc)) from exc
-        return self
-
 
 class PushRequest(BaseModel):
     device_id: UUID
@@ -135,6 +124,17 @@ def _request_hash(operation: SyncOperationInput) -> str:
     body = operation.model_dump(mode="json")
     encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+def _validate_operation_payload(operation: SyncOperationInput) -> str | None:
+    """Validate one queued document without rejecting its entire push batch."""
+    encoded = json.dumps(operation.payload, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 65536:
+        return "Sync payload must not exceed 64 KiB"
+    try:
+        validate_sync_payload(operation.entity_type, operation.action, operation.payload)
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def _visible_to_role(role: str, change: SyncChange, permissions: str = "{}") -> bool:
@@ -587,6 +587,17 @@ async def push_changes(
                 operation_id=operation.operation_id, status="rejected",
                 entity_type=operation.entity_type, local_id=operation.local_id,
                 error="Delete operations must have an empty payload",
+            ))
+            continue
+
+        # Validate each document independently. A single old/invalid outbox row must
+        # not make FastAPI reject the entire batch with HTTP 422 and block valid entries.
+        validation_error = _validate_operation_payload(operation)
+        if validation_error:
+            results.append(OperationResult(
+                operation_id=operation.operation_id, status="rejected",
+                entity_type=operation.entity_type, local_id=operation.local_id,
+                error=validation_error,
             ))
             continue
 
