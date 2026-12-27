@@ -586,3 +586,73 @@ async def test_two_devices_can_alias_the_same_customer_without_replacing_identit
     assert len(aliases) == 2
     assert aliases[0].domain_entity_id == aliases[1].domain_entity_id == str(clients[0].id)
     assert transaction.client_id == clients[0].id
+
+@pytest.mark.asyncio
+async def test_push_and_pull_keep_same_local_ids_scoped_to_each_device(db_session):
+    session, store, user = db_session
+    device_a, device_b = uuid4(), uuid4()
+    for device_id in (device_a, device_b):
+        session.add(SyncDevice(
+            store_id=store.id, device_id=device_id, user_id=user.id,
+            app_version="25.0", device_name="Parallel device",
+        ))
+    await session.commit()
+    ctx = TenantContext(
+        user_id=user.id, store_id=store.id, role="owner", permissions="{}",
+    )
+
+    for device_id, phone, person, amount in (
+        (device_a, "+998901010101", "Phone A", "11000"),
+        (device_b, "+998902020202", "Phone B", "22000"),
+    ):
+        client = SyncOperationInput(
+            operation_id=uuid4(), entity_type="client", local_id="1",
+            action="upsert", expected_version=0,
+            payload={"name": person, "phone": phone, "is_supplier": False},
+        )
+        client_result = await push_changes(
+            PushRequest(device_id=device_id, operations=[client]), ctx, session,
+        )
+        assert client_result.results[0].status == "accepted"
+
+        transaction = SyncOperationInput(
+            operation_id=uuid4(), entity_type="transaction", local_id="1",
+            action="upsert", expected_version=0,
+            payload={
+                "client_local_id": "1", "kind": "debt", "amount": amount,
+                "currency": "UZS", "status": "Faol", "person_name": person,
+                "person_phone": phone, "is_supplier": False, "sms_enabled": False,
+            },
+        )
+        transaction_result = await push_changes(
+            PushRequest(device_id=device_id, operations=[transaction]), ctx, session,
+        )
+        assert transaction_result.results[0].status == "accepted"
+
+    records = (await session.scalars(
+        select(SyncRecord).where(SyncRecord.store_id == store.id)
+    )).all()
+    changes = (await session.scalars(
+        select(SyncChange).where(SyncChange.store_id == store.id)
+    )).all()
+    clients = (await session.scalars(
+        select(Client).where(Client.store_id == store.id)
+    )).all()
+    transactions = (await session.scalars(
+        select(FinancialTransaction).where(FinancialTransaction.store_id == store.id)
+    )).all()
+    assert len(records) == 4
+    assert {row.device_id for row in records} == {device_a, device_b}
+    assert len(changes) == 4
+    assert {row.device_id for row in changes} == {device_a, device_b}
+    assert len(clients) == 2
+    assert len(transactions) == 2
+    assert {row.legacy_tx_id for row in transactions} == {
+        f"{device_a}:1", f"{device_b}:1",
+    }
+
+    pulled = await pull_changes(
+        device_id=device_a, cursor="", limit=100, ctx=ctx, db=session,
+    )
+    assert len(pulled.changes) == 4
+    assert {change.source_device_id for change in pulled.changes} == {device_a, device_b}
