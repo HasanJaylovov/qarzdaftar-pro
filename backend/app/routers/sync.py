@@ -630,9 +630,10 @@ async def push_changes(
                 SyncRecord.local_id == operation.local_id,
             ).with_for_update()
         )
-        if record is None:
-            # Adopt a legacy record once; the old unique constraint guaranteed one
-            # unambiguous row per store/entity/local_id before device namespaces.
+        legacy_identity_adopted = False
+        if record is None and ctx.role == "owner":
+            # Legacy global IDs came from the old owner-only sync path. Never let a
+            # cashier claim one merely because its SQLite row number happens to match.
             record = await db.scalar(select(SyncRecord).where(
                 SyncRecord.store_id == ctx.store_id,
                 SyncRecord.device_id.is_(None),
@@ -641,6 +642,7 @@ async def push_changes(
             ).with_for_update())
             if record is not None:
                 record.device_id = payload.device_id
+                legacy_identity_adopted = True
         current_version = record.version if record is not None else 0
         if current_version != operation.expected_version:
             results.append(OperationResult(
@@ -658,6 +660,7 @@ async def push_changes(
                 actor_user_id=ctx.user_id,
                 operation_id=operation.operation_id,
                 device_id=payload.device_id,
+                allow_legacy_identity=legacy_identity_adopted,
                 entity_type=operation.entity_type,
                 local_id=operation.local_id,
                 action=operation.action,
