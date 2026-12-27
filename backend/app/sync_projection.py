@@ -7,8 +7,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
     AuditLog, CashEntry, CashRegister, Client, ClientOpeningBalance, Employee, SmsOutbox,
-    FinancialTransaction, Product, Store,
+    FinancialTransaction, Product, Store, SyncEntityIdentity,
 )
+
+
+async def _resolve_domain_id(db: AsyncSession, store_id: UUID, device_id: UUID, entity_type: str, local_id: str):
+    return await db.scalar(select(SyncEntityIdentity.domain_entity_id).where(
+        SyncEntityIdentity.store_id == store_id,
+        SyncEntityIdentity.device_id == device_id,
+        SyncEntityIdentity.entity_type == entity_type,
+        SyncEntityIdentity.local_id == local_id,
+    ))
+
+
+async def _save_identity(db: AsyncSession, store_id: UUID, device_id: UUID, entity_type: str, local_id: str, domain_entity_id: str):
+    row = await db.scalar(select(SyncEntityIdentity).where(
+        SyncEntityIdentity.store_id == store_id,
+        SyncEntityIdentity.device_id == device_id,
+        SyncEntityIdentity.entity_type == entity_type,
+        SyncEntityIdentity.local_id == local_id,
+    ).with_for_update())
+    if row is None:
+        db.add(SyncEntityIdentity(
+            store_id=store_id, device_id=device_id, entity_type=entity_type,
+            local_id=local_id, domain_entity_id=str(domain_entity_id),
+        ))
+    elif row.domain_entity_id != str(domain_entity_id):
+        raise ValueError("This device sync identity is already linked to a different record")
 
 
 def _datetime(value):
@@ -39,6 +64,7 @@ async def project_sync_operation(
     store_id: UUID,
     actor_user_id: UUID,
     operation_id: UUID,
+    device_id: UUID | None = None,
     entity_type: str,
     local_id: str,
     action: str,
@@ -49,6 +75,8 @@ async def project_sync_operation(
     Caller owns the transaction. Do not commit here: the sync record, operation
     receipt, change-feed row, and domain projection must commit atomically.
     """
+    source_device_id = device_id or UUID(int=0)
+    scoped_local_id = f"{source_device_id}:{local_id}"
     model_by_type = {
         "client": Client,
         "product": Product,
@@ -60,11 +88,13 @@ async def project_sync_operation(
         if action != "upsert":
             raise ValueError("Financial transactions must be reversed, not deleted")
         client_local_id = payload["client_local_id"]
-        client = await db.scalar(select(Client).where(
-            Client.store_id == store_id,
-            Client.legacy_id == client_local_id,
-            Client.is_active.is_(True),
-        ).with_for_update())
+        client_domain_id = await _resolve_domain_id(db, store_id, source_device_id, "client", client_local_id)
+        client_query = select(Client).where(Client.store_id == store_id, Client.is_active.is_(True))
+        if client_domain_id:
+            client_query = client_query.where(Client.id == UUID(client_domain_id))
+        else:
+            client_query = client_query.where(Client.legacy_id == f"{source_device_id}:{client_local_id}")
+        client = await db.scalar(client_query.with_for_update())
         if client is None:
             raise ValueError(
                 f"Client {client_local_id} is not available; sync the client before its transactions"
@@ -73,12 +103,16 @@ async def project_sync_operation(
         # Transaction identity and financial facts are immutable. Existing rows may
         # only receive a status transition; correcting an amount/type requires a
         # compensating ledger entry rather than rewriting history.
+        transaction_domain_id = await _resolve_domain_id(db, store_id, source_device_id, "transaction", local_id)
+        transaction_conditions = [
+            FinancialTransaction.legacy_tx_id == scoped_local_id,
+            FinancialTransaction.idempotency_key == f"sync:transaction:{scoped_local_id}",
+        ]
+        if transaction_domain_id:
+            transaction_conditions.append(FinancialTransaction.id == UUID(transaction_domain_id))
         existing_transaction = await db.scalar(select(FinancialTransaction).where(
             FinancialTransaction.store_id == store_id,
-            or_(
-                FinancialTransaction.legacy_tx_id == local_id,
-                FinancialTransaction.idempotency_key == f"sync:transaction:{local_id}",
-            ),
+            or_(*transaction_conditions),
         ).with_for_update())
         if existing_transaction is not None:
             incoming_amount = _decimal(payload, "amount")
@@ -103,9 +137,9 @@ async def project_sync_operation(
                 client_id=client.id,
                 amount=_decimal(payload, "amount"),
                 kind=payload["kind"],
-                idempotency_key=f"sync:transaction:{local_id}",
+                idempotency_key=f"sync:transaction:{scoped_local_id}",
                 currency=payload["currency"],
-                legacy_tx_id=local_id,
+                legacy_tx_id=scoped_local_id,
                 person_name_snapshot=payload.get("person_name_snapshot") or payload.get("person_name") or client.name,
                 person_phone_snapshot=payload.get("person_phone_snapshot") or payload.get("person_phone") or client.phone,
                 occurred_at=_datetime(payload.get("date") or payload.get("occurred_at")),
@@ -133,6 +167,7 @@ async def project_sync_operation(
                     status="queued",
                 ))
             domain_id = str(transaction.id)
+        await _save_identity(db, store_id, source_device_id, entity_type, local_id, domain_id)
 
     else:
         model = model_by_type.get(entity_type)
@@ -140,11 +175,14 @@ async def project_sync_operation(
             raise ValueError("Unsupported sync entity type")
 
         identity_field = "legacy_id" if entity_type in {"client", "employee"} else "local_id"
-        identity_value = local_id
-        row = await db.scalar(select(model).where(
-            model.store_id == store_id,
-            getattr(model, identity_field) == identity_value,
-        ).with_for_update())
+        identity_value = scoped_local_id
+        mapped_domain_id = await _resolve_domain_id(db, store_id, source_device_id, entity_type, local_id)
+        row_query = select(model).where(model.store_id == store_id)
+        if mapped_domain_id:
+            row_query = row_query.where(model.id == UUID(mapped_domain_id))
+        else:
+            row_query = row_query.where(getattr(model, identity_field) == identity_value)
+        row = await db.scalar(row_query.with_for_update())
 
         if action == "delete":
             if row is None:
@@ -169,8 +207,15 @@ async def project_sync_operation(
                 raise ValueError("This entity cannot be deleted")
             domain_id = str(row.id)
         elif entity_type == "client":
+            if row is None and (payload.get("phone") or "").strip():
+                row = await db.scalar(select(Client).where(
+                    Client.store_id == store_id,
+                    Client.phone == payload.get("phone"),
+                    Client.is_supplier == bool(payload.get("is_supplier", False)),
+                    Client.is_active.is_(True),
+                ).with_for_update())
             if row is None:
-                row = Client(store_id=store_id, legacy_id=local_id, name=payload["name"])
+                row = Client(store_id=store_id, legacy_id=scoped_local_id, name=payload["name"])
                 db.add(row)
             row.name = payload["name"].strip()
             row.phone = payload.get("phone")
@@ -203,7 +248,7 @@ async def project_sync_operation(
             domain_id = str(row.id)
         elif entity_type == "product":
             if row is None:
-                row = Product(store_id=store_id, local_id=local_id, name=payload["name"])
+                row = Product(store_id=store_id, local_id=scoped_local_id, name=payload["name"])
                 db.add(row)
             row.name = payload["name"].strip()
             row.barcode = payload.get("barcode")
@@ -247,7 +292,7 @@ async def project_sync_operation(
             if register is None:
                 raise ValueError("Selected cash register is unavailable or inactive")
             row = CashEntry(
-                store_id=store_id, register_id=register.id, local_id=local_id,
+                store_id=store_id, register_id=register.id, local_id=scoped_local_id,
                 amount=_decimal(payload, "amount"), currency=payload["currency"],
                 direction=payload["direction"], category=payload["category"].strip(),
                 payment_type=payload.get("payment_type"), note=payload.get("note"),
@@ -258,8 +303,8 @@ async def project_sync_operation(
             await db.flush()
             domain_id = str(row.id)
         else:  # employee
-            legacy_id = payload.get("legacy_id") or local_id
-            if legacy_id != local_id:
+            legacy_id = scoped_local_id
+            if payload.get("legacy_id") not in (None, "", local_id):
                 raise ValueError("employee legacy_id must match the sync local_id")
             row = await db.scalar(select(Employee).where(
                 Employee.store_id == store_id,
@@ -275,6 +320,7 @@ async def project_sync_operation(
             row.is_active = True
             await db.flush()
             domain_id = str(row.id)
+        await _save_identity(db, store_id, source_device_id, entity_type, local_id, domain_id)
 
     db.add(AuditLog(
         store_id=store_id,
