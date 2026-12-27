@@ -1,4 +1,5 @@
 from datetime import datetime
+import hashlib
 from decimal import Decimal, InvalidOperation
 from uuid import UUID, uuid4
 
@@ -79,7 +80,7 @@ async def project_sync_operation(
     # identifiers. All authenticated device pushes pass device_id and receive a
     # collision-safe namespace.
     source_device_id = device_id or UUID(int=0)
-    scoped_local_id = f"{source_device_id}:{local_id}" if device_id is not None else local_id if device_id is not None else local_id
+    scoped_local_id = hashlib.sha256(f"{source_device_id}:{local_id}".encode("utf-8")).hexdigest() if device_id is not None else local_id if device_id is not None else local_id
     model_by_type = {
         "client": Client,
         "product": Product,
