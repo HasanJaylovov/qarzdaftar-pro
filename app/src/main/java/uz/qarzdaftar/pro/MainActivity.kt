@@ -981,7 +981,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         }
 
                         if (!clientSyncId.isNullOrBlank()) {
-                            saveRemoteSyncAlias(db, "client", remoteDeviceId, clientSyncId, localClientId)
+                            saveRemoteSyncAlias(db, "client", remoteDeviceId, clientSyncId, localClientId!!)
                         }
 
                         // Resolve by both mapped SQLite id and stable remote tx_id. Never
