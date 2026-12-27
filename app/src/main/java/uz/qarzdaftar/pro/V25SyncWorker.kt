@@ -61,7 +61,7 @@ class V25SyncWorker(
             val pull = client.pull(session.accessToken, deviceId, currentCursor)
             val changes = pull.optJSONArray("changes") ?: JSONArray()
             Log.i("QarzFySync", "Pull succeeded: changes=${changes.length()}, cursor=${currentCursor}")
-            database.applyRemoteSyncChanges(changes)
+            database.applyRemoteSyncChanges(changes, deviceId)
             database.saveSyncCursor(cursorScope, pull.optString("next_cursor", currentCursor))
             if (changes.length() > 0) {
                 // Persist a cross-instance signal; MainActivity observes it and redraws
