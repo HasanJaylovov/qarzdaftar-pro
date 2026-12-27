@@ -75,8 +75,11 @@ async def project_sync_operation(
     Caller owns the transaction. Do not commit here: the sync record, operation
     receipt, change-feed row, and domain projection must commit atomically.
     """
+    # Calls from the pre-device migration/import path retain their historical
+    # identifiers. All authenticated device pushes pass device_id and receive a
+    # collision-safe namespace.
     source_device_id = device_id or UUID(int=0)
-    scoped_local_id = f"{source_device_id}:{local_id}" if device_id is not None else local_id
+    scoped_local_id = f"{source_device_id}:{local_id}" if device_id is not None else local_id if device_id is not None else local_id
     model_by_type = {
         "client": Client,
         "product": Product,
