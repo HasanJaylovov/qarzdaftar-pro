@@ -64,11 +64,11 @@ async def project_sync_operation(
     store_id: UUID,
     actor_user_id: UUID,
     operation_id: UUID,
-    device_id: UUID | None = None,
     entity_type: str,
     local_id: str,
     action: str,
     payload: dict,
+    device_id: UUID | None = None,
 ) -> None:
     """Project a validated sync document into the tenant's relational domain tables.
 
@@ -76,7 +76,7 @@ async def project_sync_operation(
     receipt, change-feed row, and domain projection must commit atomically.
     """
     source_device_id = device_id or UUID(int=0)
-    scoped_local_id = f"{source_device_id}:{local_id}"
+    scoped_local_id = f"{source_device_id}:{local_id}" if device_id is not None else local_id
     model_by_type = {
         "client": Client,
         "product": Product,
