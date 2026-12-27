@@ -23,8 +23,8 @@ android {
         applicationId "uz.qarzdaftar.pro.migration"
         minSdk 24
         targetSdk 34
-        versionCode 258
-        versionName "25.8-ParallelInstallMigration"
+        versionCode 259
+        versionName "25.9-ParallelInstallSyncFix"
         buildConfigField "String", "API_BASE_URL", '"' + qarzfyApiBaseUrl + '"'
     }
 
