@@ -333,15 +333,13 @@ async def project_sync_operation(
                 await db.flush()
                 domain_id = str(row.id)
         else:  # employee
-            legacy_id = scoped_local_id
             if payload.get("legacy_id") not in (None, "", local_id):
                 raise ValueError("employee legacy_id must match the sync local_id")
-            row = await db.scalar(select(Employee).where(
-                Employee.store_id == store_id,
-                Employee.legacy_id == legacy_id,
-            ).with_for_update())
             if row is None:
-                row = Employee(store_id=store_id, legacy_id=legacy_id, name=payload["name"], role=payload["role"])
+                row = Employee(
+                    store_id=store_id, legacy_id=scoped_local_id,
+                    name=payload["name"], role=payload["role"],
+                )
                 db.add(row)
             row.name = payload["name"].strip()
             row.phone = payload.get("phone")
