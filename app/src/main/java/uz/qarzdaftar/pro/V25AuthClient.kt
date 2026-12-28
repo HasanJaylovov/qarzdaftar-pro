@@ -65,7 +65,7 @@ class V25AuthClient(
         val body = JSONObject()
             .put("code", code.trim().uppercase())
             .put("device_id", deviceId)
-            .put("app_version", "25.0")
+            .put("app_version", BuildConfig.VERSION_NAME)
             .put("device_name", deviceName.take(120))
         return parseSession(request("/api/v1/sync/devices/redeem", body))
     }
