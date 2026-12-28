@@ -23,8 +23,8 @@ android {
         applicationId "uz.qarzdaftar.pro.migration"
         minSdk 24
         targetSdk 34
-        versionCode 263
-        versionName "25.13-SyncEmployeeFix"
+        versionCode 264
+        versionName "25.14-DeviceVersionFix"
         buildConfigField "String", "API_BASE_URL", '"' + qarzfyApiBaseUrl + '"'
     }
 
