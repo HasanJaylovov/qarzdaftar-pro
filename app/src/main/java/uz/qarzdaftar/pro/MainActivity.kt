@@ -6877,6 +6877,10 @@ class MainActivity : AppCompatActivity() {
                             "INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, ?, ?)",
                             arrayOf<Any>(name, phone, role, salaryType)
                         )
+                        val employeeId = android.database.DatabaseUtils.longForQuery(importDb, "SELECT last_insert_rowid()", null)
+                        enqueueSyncOperation(importDb, "employee", employeeId.toString(), JSONObject()
+                            .put("legacy_id", employeeId.toString()).put("name", name).put("phone", phone)
+                            .put("role", role).put("salary_type", salaryType))
                         importedRows++
                     }
                 }
