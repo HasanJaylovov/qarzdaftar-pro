@@ -483,6 +483,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         if (hasLocalSession) V25SyncScheduler.kick(ctx)
     }
 
+    // Public, transaction-safe bridge for the legacy XLSX importer in MainActivity.
+    fun enqueueImportedSyncOperation(entityType: String, localId: String, payload: JSONObject) {
+        val database = writableDatabase
+        inDatabaseTransaction(database) {
+            enqueueSyncOperation(database, entityType, localId, payload)
+        }
+    }
+
     fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
         val c = db.rawQuery(
             """
@@ -6980,7 +6988,7 @@ class MainActivity : AppCompatActivity() {
                             arrayOf<Any>(name, barcode, qty, unit, cost, sale, currency, supplier)
                         )
                         val productId = android.database.DatabaseUtils.longForQuery(importDb, "SELECT last_insert_rowid()", null)
-                        enqueueSyncOperation(importDb, "product", productId.toString(), JSONObject()
+                        db.enqueueImportedSyncOperation("product", productId.toString(), JSONObject()
                             .put("name", name).put("barcode", barcode).put("quantity", qty)
                             .put("unit", unit).put("cost_price", cost).put("sale_price", sale)
                             .put("currency", currency).put("supplier", supplier))
@@ -7009,7 +7017,7 @@ class MainActivity : AppCompatActivity() {
                             arrayOf<Any>(name, phone, role, salaryType)
                         )
                         val employeeId = android.database.DatabaseUtils.longForQuery(importDb, "SELECT last_insert_rowid()", null)
-                        enqueueSyncOperation(importDb, "employee", employeeId.toString(), JSONObject()
+                        db.enqueueImportedSyncOperation("employee", employeeId.toString(), JSONObject()
                             .put("legacy_id", employeeId.toString()).put("name", name).put("phone", phone)
                             .put("role", role).put("salary_type", salaryType))
                         importedRows++
