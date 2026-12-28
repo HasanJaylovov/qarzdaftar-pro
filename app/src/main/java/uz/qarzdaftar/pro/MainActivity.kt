@@ -1248,7 +1248,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
         c.close()
         val saved = db.rawQuery(
-            "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+            "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
             arrayOf(cleanName, supFlag.toString(), phone.trim())
         )
         if (saved.moveToFirst()) {
@@ -1322,7 +1322,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             // so this new debt/payment is not counted twice on other phones.
             insertTxDirect(txId, kind, cleanName, phone.trim(), amount, currency, exactTime, dueDate, note, "Faol", isSupplier, enqueueForSync = false)
             val savedClient = db.rawQuery(
-                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
                 arrayOf(cleanName, supFlag.toString(), phone.trim())
             )
             if (savedClient.moveToFirst()) {
@@ -1350,7 +1350,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         } else {
             // Profile-only edits still need to reach the shared store.
             val savedClient = db.rawQuery(
-                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
                 arrayOf(cleanName, supFlag.toString(), phone.trim())
             )
             if (savedClient.moveToFirst()) {
@@ -1545,6 +1545,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val balanceUsd = clientCursor.getDouble(4).toLong()
             val isSyncedBalance = clientCursor.getInt(5) == 1
             clientCursor.close()
+            val duplicateIdentityCount = android.database.DatabaseUtils.longForQuery(
+                db,
+                "SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '')",
+                arrayOf(personName, supFlag.toString(), phone)
+            )
+            if (duplicateIdentityCount > 1L) {
+                throw IllegalStateException("Bir xil ism va telefonli mijozlar mavjud. Qarz tarixi noaniq bo'lgani uchun tozalash bekor qilindi.")
+            }
 
             // Update the local profile now; queue its final snapshot only after all
             // compensating ledger rows and zero balances have been committed below.
