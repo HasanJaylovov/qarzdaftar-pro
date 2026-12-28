@@ -7,6 +7,7 @@ on:
       - feature/qarzfy-admin-bridge
       - feature/qarzfy-owner-phone-sms-gateway
       - fix/qarzfy-ledger-migration-hardening
+      - fix/qarzfy-sync-employee-pull
   pull_request:
     paths:
       - "backend/**"

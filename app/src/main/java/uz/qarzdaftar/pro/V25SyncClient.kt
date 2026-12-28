@@ -70,7 +70,7 @@ class V25SyncClient(
     fun pull(token: String, deviceId: String, cursor: String): JSONObject {
         val encodedCursor = URLEncoder.encode(cursor, "UTF-8")
         val url = URL(baseUrl.trimEnd('/') + "/api/v1/sync/pull?device_id=" + deviceId +
-            "&cursor=" + encodedCursor + "&limit=200&entity_type=client&entity_type=product&entity_type=transaction&entity_type=cash_entry")
+            "&cursor=" + encodedCursor + "&limit=200&entity_type=client&entity_type=product&entity_type=transaction&entity_type=cash_entry&entity_type=employee")
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"
