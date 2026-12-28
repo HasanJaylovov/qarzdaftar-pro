@@ -2975,7 +2975,37 @@ class MainActivity : AppCompatActivity() {
         rootLayout.addView(mainFrame)
         
         rootLayout.addView(buildBottomNavBar())
-        
+
+        maybePromptLegacyDataMigration()
+    }
+
+    /**
+     * A migration APK is installed alongside older QarzFy builds because Android
+     * rejects in-place updates when the signing certificates differ. The two apps
+     * therefore have separate private SQLite databases. Prompt once on a genuinely
+     * empty migration install so each phone can import its own existing XLSX backup.
+     * Import remains user-selected through SAF; we never read or delete another app's data.
+     */
+    private fun maybePromptLegacyDataMigration() {
+        if (prefs.getBoolean("legacy_xlsx_migration_prompt_shown", false)) return
+        if (db.getPersons(false).isNotEmpty() || db.getPersons(true).isNotEmpty()) return
+
+        prefs.edit().putBoolean("legacy_xlsx_migration_prompt_shown", true).apply()
+        rootLayout.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            AlertDialog.Builder(this)
+                .setTitle("Eski QarzFy ma’lumotlarini ko‘chirish")
+                .setMessage(
+                    "Bu yangi QarzFy o‘rnatilishi eski ilovadagi ma’lumotlarni avtomatik ko‘ra olmaydi. " +
+                    "Eski ilovada Excel eksport qilingan faylni tanlang: Download/QarzFy/QarzFy_AvtoBazasi.xlsx. " +
+                    "Qarzdorlar, ta’minotchilar, tranzaksiyalar va kassa yozuvlari import qilinadi. " +
+                    "Kassir telefoni bo‘lsa, aynan o‘sha telefondagi backupni ham alohida import qiling. " +
+                    "Eski ilovani o‘chirmang."
+                )
+                .setPositiveButton("Excel faylni tanlash") { _, _ -> showImportBottomSheet() }
+                .setNegativeButton("Keyinroq", null)
+                .show()
+        }, 600L)
     }
 
     private fun buildLeftAndRightEdgeSlideOverlays(): View {
