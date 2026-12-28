@@ -939,15 +939,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         // Match an existing legacy customer when its sync UUID mapping
                         // has not yet been created on this phone. This lets incoming
                         // cashier transactions attach to the owner's existing customer.
-                        val localMatchId = mappedLocalId ?: if (payload.optString("phone").isNotBlank()) {
+                        val localMatchId = mappedLocalId ?: run {
                             val match = db.rawQuery(
-                                "SELECT id FROM clients WHERE phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                                arrayOf(payload.optString("phone"), if (payload.optBoolean("is_supplier")) "1" else "0")
+                                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
+                                arrayOf(payload.optString("name"), if (payload.optBoolean("is_supplier")) "1" else "0", payload.optString("phone"))
                             )
                             val found = if (match.moveToFirst()) match.getString(0) else null
+                            val ambiguous = found != null && match.moveToNext()
                             match.close()
+                            if (ambiguous) throw IllegalStateException("Incoming client identity is ambiguous; refusing to merge duplicate customers")
                             found
-                        } else null
+                        }
                         val isNewClient = localMatchId.isNullOrBlank()
                         val baselineInitialized = if (isNewClient) false else {
                             val baseline = db.rawQuery("SELECT sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(localMatchId))
@@ -1041,13 +1043,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             if (!valid) localClientId = null
                         }
 
-                        if (localClientId.isNullOrBlank() && personPhone.isNotBlank()) {
+                        if (localClientId.isNullOrBlank()) {
                             val match = db.rawQuery(
-                                "SELECT id FROM clients WHERE phone = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                                arrayOf(personPhone, if (isSupplier) "1" else "0")
+                                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
+                                arrayOf(personName, if (isSupplier) "1" else "0", personPhone)
                             )
                             localClientId = if (match.moveToFirst()) match.getString(0) else null
+                            val ambiguous = localClientId != null && match.moveToNext()
                             match.close()
+                            if (ambiguous) throw IllegalStateException("Incoming transaction $remoteId references an ambiguous customer identity")
                         }
 
                         if (localClientId.isNullOrBlank()) {
