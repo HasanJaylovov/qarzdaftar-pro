@@ -1446,54 +1446,50 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
 }
 
-    fun deletePersonFromRegistryCompletely(personName: String, isSupplier: Boolean) {
-        // Financial history is an audit ledger. Never physically delete it from one phone.
-        // Archive the customer profile and propagate that state to every paired device.
+    fun deletePersonFromRegistryCompletely(clientId: Long, isSupplier: Boolean) {
+        // Archive exactly the selected customer; never affect another customer with the same name.
         val db = writableDatabase
-        val supFlag = if (isSupplier) 1 else 0
         inDatabaseTransaction(db) {
-            db.execSQL(
-                "UPDATE clients SET folder = 'Arxiv' WHERE name = ? AND is_supplier = ?",
-                arrayOf<Any>(personName, supFlag)
+            val changed = db.update(
+                "clients",
+                ContentValues().apply { put("folder", "Arxiv") },
+                "id = ? AND is_supplier = ?",
+                arrayOf(clientId.toString(), if (isSupplier) "1" else "0")
             )
-            val client = db.rawQuery(
-                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                arrayOf(personName, supFlag.toString())
-            )
-            if (client.moveToFirst()) enqueueClientSync(db, client.getLong(0))
-            client.close()
+            if (changed > 0) enqueueClientSync(db, clientId)
         }
         onDataChangedCallback?.invoke()
     }
 
-    fun wipePersonHistoryCompletely(personName: String, isSupplier: Boolean) {
+    fun wipePersonHistoryCompletely(clientId: Long, isSupplier: Boolean) {
         val db = writableDatabase
         val supFlag = if (isSupplier) 1 else 0
         val closedAt = nowStr()
         inDatabaseTransaction(db) {
             val clientCursor = db.rawQuery(
-                "SELECT id, phone, bal_uzs, bal_usd, sync_balance_initialized FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                arrayOf(personName, supFlag.toString())
+                "SELECT id, name, phone, bal_uzs, bal_usd, sync_balance_initialized FROM clients WHERE id = ? AND is_supplier = ? LIMIT 1",
+                arrayOf(clientId.toString(), supFlag.toString())
             )
             if (!clientCursor.moveToFirst()) {
                 clientCursor.close()
                 return@inDatabaseTransaction
             }
-            val clientId = clientCursor.getLong(0)
-            val phone = clientCursor.getString(1) ?: ""
-            val balanceUzs = clientCursor.getLong(2)
-            val balanceUsd = clientCursor.getDouble(3).toLong()
-            val isSyncedBalance = clientCursor.getInt(4) == 1
+            val selectedClientId = clientCursor.getLong(0)
+            val personName = clientCursor.getString(1) ?: ""
+            val phone = clientCursor.getString(2) ?: ""
+            val balanceUzs = clientCursor.getLong(3)
+            val balanceUsd = clientCursor.getDouble(4).toLong()
+            val isSyncedBalance = clientCursor.getInt(5) == 1
             clientCursor.close()
 
             // Update the local profile now; queue its final snapshot only after all
             // compensating ledger rows and zero balances have been committed below.
-            db.execSQL("UPDATE clients SET due_date = '' WHERE id = ?", arrayOf<Any>(clientId))
+            db.execSQL("UPDATE clients SET due_date = '' WHERE id = ?", arrayOf<Any>(selectedClientId))
 
             // Close the old rows on the server as well. They remain in the audit history.
             val activeTx = db.rawQuery(
-                "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND status = 'Faol'",
-                arrayOf(personName, supFlag.toString())
+                "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND (COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1) AND status = 'Faol'",
+                arrayOf(personName, supFlag.toString(), phone, personName, supFlag.toString())
             )
             val txIds = mutableListOf<String>()
             while (activeTx.moveToNext()) activeTx.getString(0)?.takeIf { it.isNotBlank() }?.let(txIds::add)
@@ -1533,12 +1529,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             addSettlement(balanceUzs, "UZS")
             addSettlement(balanceUsd, "USD")
 
-            db.execSQL("UPDATE clients SET bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(clientId))
-            if (isSyncedBalance) recalculateSyncedClientBalance(db, clientId.toString())
+            db.execSQL("UPDATE clients SET bal_uzs = 0, bal_usd = 0 WHERE id = ?", arrayOf<Any>(selectedClientId))
+            if (isSyncedBalance) recalculateSyncedClientBalance(db, selectedClientId.toString())
 
             // Outbox order is intentional: final client snapshot first, then
             // status changes, settlement transactions, and their cash-ledger rows.
-            enqueueClientSync(db, clientId)
+            enqueueClientSync(db, selectedClientId)
             txIds.forEach { txId -> enqueueTransactionSync(db, txId, smsEnabled = false) }
             settlementTxIds.forEach { txId -> enqueueTransactionSync(db, txId, smsEnabled = false) }
             settlementCashIds.forEach { cashId -> enqueueCashEntrySync(db, cashId) }
@@ -1705,6 +1701,20 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         onDataChangedCallback?.invoke()
     }
 
+    fun getPersonById(clientId: Long): ClientRec? {
+        val c = readableDatabase.rawQuery(
+            "SELECT id, name, phone, bal_usd, bal_uzs, folder, due_date, created_at FROM clients WHERE id = ? LIMIT 1",
+            arrayOf(clientId.toString())
+        )
+        val result = if (c.moveToFirst()) ClientRec(
+            c.getInt(0), c.getString(1) ?: "", c.getString(2) ?: "",
+            c.getDouble(3), c.getLong(4), c.getString(5) ?: "Barchasi",
+            c.getString(6) ?: "", c.getString(7) ?: ""
+        ) else null
+        c.close()
+        return result
+    }
+
     fun getPersonByName(name: String, isSupplier: Boolean): ClientRec? {
         val supFlag = if (isSupplier) 1 else 0
         val c = readableDatabase.rawQuery("SELECT id, name, phone, bal_usd, bal_uzs, folder, due_date, created_at FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(name, supFlag.toString()))
@@ -1738,12 +1748,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         return list
     }
 
-    fun getTransactionsForPerson(personName: String, isSupplier: Boolean): List<TxRec> {
+    fun getTransactionsForPerson(personName: String, isSupplier: Boolean, personPhone: String = ""): List<TxRec> {
         val list = mutableListOf<TxRec>()
         val supFlag = if (isSupplier) 1 else 0
         val c = readableDatabase.rawQuery(
-            "SELECT id, tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status FROM transactions WHERE person_name = ? AND is_supplier = ? ORDER BY id DESC",
-            arrayOf(personName, supFlag.toString())
+            "SELECT id, tx_id, kind, person_name, person_phone, amount, currency, date, due_date, note, status FROM transactions WHERE person_name = ? AND is_supplier = ? AND (COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1) ORDER BY id DESC",
+            arrayOf(personName, supFlag.toString(), personPhone, personName, supFlag.toString())
         )
         while (c.moveToNext()) {
             list.add(
@@ -4551,7 +4561,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPersonFullHistoryAndActionSheet(initialClient: ClientRec, isSupplier: Boolean) {
-        val client = db.getPersonByName(initialClient.name, isSupplier) ?: initialClient
+        val client = db.getPersonById(initialClient.id.toLong()) ?: initialClient
         val dialog = android.app.Dialog(this, android.R.style.Theme_Light_NoTitleBar_Fullscreen)
 
         val rootFrame = FrameLayout(this).apply {
@@ -4569,7 +4579,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(26, 28, 26, 120)
         }
 
-        val allPersonTxs = db.getTransactionsForPerson(client.name, isSupplier)
+        val allPersonTxs = db.getTransactionsForPerson(client.name, isSupplier, client.phone)
         val latestTxDate = allPersonTxs.firstOrNull()?.date ?: client.createdAt
 
         // 🗑 SAVAT BOSILGANDA: Mijozning barcha qarzlarini, kirim/chiqim/o'chirilgan tarixini 100% nolga tushirib, yangi xaridordek bo'm-bo'sh qilish!
@@ -4587,7 +4597,7 @@ class MainActivity : AppCompatActivity() {
                             val repAmt = if (curUzsAbs > 0L) curUzsAbs else curUsdAbs
                             val repCur = if (curUzsAbs > 0L) "UZS" else "USD"
                             // Ledger closure is committed locally first; history is preserved.
-                            db.wipePersonHistoryCompletely(client.name, isSupplier)
+                            db.wipePersonHistoryCompletely(client.id.toLong(), isSupplier)
                             // SMS is best-effort and must never roll back/interrupt debt closure.
                             try {
                                 triggerBackgroundSmsAndVoiceCall(client.name, client.phone, repAmt,
@@ -4597,12 +4607,12 @@ class MainActivity : AppCompatActivity() {
                                 Log.e("QarzFyWipe", "Debt closure succeeded but SMS scheduling failed", smsError)
                             }
                         } else {
-                            db.wipePersonHistoryCompletely(client.name, isSupplier)
+                            db.wipePersonHistoryCompletely(client.id.toLong(), isSupplier)
                         }
                         Toast.makeText(this, "✅ ${client.name} qarzlari yopildi; moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                         dialog.dismiss()
                         renderMainWorkspace()
-                        val freshClient = db.getPersonByName(client.name, isSupplier)
+                        val freshClient = db.getPersonById(client.id.toLong())
                         if (freshClient != null) showPersonFullHistoryAndActionSheet(freshClient, isSupplier)
                     } catch (wipeError: Exception) {
                         Log.e("QarzFyWipe", "Full debt closure failed safely for ${client.name}", wipeError)
@@ -4616,7 +4626,7 @@ class MainActivity : AppCompatActivity() {
                         .setTitle("⚠️ Arxivga o'tkazish")
                         .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
                         .setPositiveButton("❌ Ha, Arxivga o'tkazilsin") { _, _ ->
-                            db.deletePersonFromRegistryCompletely(client.name, isSupplier)
+                            db.deletePersonFromRegistryCompletely(client.id.toLong(), isSupplier)
                             Toast.makeText(this, "📦 ${client.name} Arxivga o'tkazildi. Moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                             dialog.dismiss()
                             renderMainWorkspace()
@@ -5204,7 +5214,7 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("⚠️ Arxivga o'tkazish")
                     .setMessage("${client.name} Arxivga o'tkazilsinmi? Moliyaviy tarix saqlanadi.")
                     .setPositiveButton("❌ Ha, Arxivga o'tkazilsin") { _, _ ->
-                        db.deletePersonFromRegistryCompletely(client.name, isSupplier)
+                        db.deletePersonFromRegistryCompletely(client.id.toLong(), isSupplier)
                         Toast.makeText(this@MainActivity, "📦 ${client.name} Arxivga o'tkazildi. Moliyaviy tarix saqlandi.", Toast.LENGTH_LONG).show()
                         dialog.dismiss()
                         renderMainWorkspace()
