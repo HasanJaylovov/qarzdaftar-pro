@@ -6816,7 +6816,7 @@ class MainActivity : AppCompatActivity() {
             val relBytes = allEntries["xl/_rels/workbook.xml.rels"]
             val workbookSheets = if (wbBytes != null) parseWorkbookSheetMappings(wbBytes, relBytes) else emptyList()
             val sheetEntries = if (workbookSheets.isNotEmpty()) workbookSheets else {
-                (1..6).mapNotNull { i ->
+                (1..12).mapNotNull { i ->
                     val entryPath = "xl/worksheets/sheet$i.xml"
                     if (allEntries.containsKey(entryPath)) Pair("Sheet$i", entryPath) else null
                 }
@@ -6842,6 +6842,16 @@ class MainActivity : AppCompatActivity() {
             val importDb = db.writableDatabase
             importDb.beginTransaction()
             try {
+            fun importPersonIfMissing(name: String, phone: String, balanceUzs: Long, balanceUsd: Double, supplier: Boolean, dueDate: String): Boolean {
+                val exists = importDb.rawQuery(
+                    "SELECT 1 FROM clients WHERE LOWER(name) = LOWER(?) AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') LIMIT 1",
+                    arrayOf(name.trim(), if (supplier) "1" else "0", phone.trim())
+                ).use { it.moveToFirst() }
+                if (exists) return false
+                db.insertOrUpdatePerson(name, phone, balanceUzs, balanceUsd, supplier, dueDate)
+                return true
+            }
+
             // 1. Mijozlar
             val clientRows = findSheet("Mijozlar", "Clients", "Customers")
             if (clientRows != null && clientRows.size > 1) {
@@ -6853,8 +6863,7 @@ class MainActivity : AppCompatActivity() {
                     val balUzs = parseExcelNumber(row.getOrNull(4)).toLong()
                     val dateStr = row.getOrNull(5)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
-                        db.insertOrUpdatePerson(name, phone, balUzs, balUsd, false, dateStr)
-                        importedRows++
+                        if (importPersonIfMissing(name, phone, balUzs, balUsd, false, dateStr)) importedRows++
                     }
                 }
             }
@@ -6901,8 +6910,7 @@ class MainActivity : AppCompatActivity() {
                     val balUzs = parseExcelNumber(row.getOrNull(4)).toLong()
                     val dateStr = row.getOrNull(6)?.trim() ?: ""
                     if (name.isNotEmpty() && !name.equals("Ism", ignoreCase = true)) {
-                        db.insertOrUpdatePerson(name, phone, balUzs, balUsd, true, dateStr)
-                        importedRows++
+                        if (importPersonIfMissing(name, phone, balUzs, balUsd, true, dateStr)) importedRows++
                     }
                 }
             }
