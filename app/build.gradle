@@ -23,8 +23,8 @@ android {
         applicationId "uz.qarzdaftar.pro.migration"
         minSdk 24
         targetSdk 34
-        versionCode 261
-        versionName "25.11-LegacyMigrationPrompt"
+        versionCode 262
+        versionName "25.12-LedgerMigrationFix"
         buildConfigField "String", "API_BASE_URL", '"' + qarzfyApiBaseUrl + '"'
     }
 
