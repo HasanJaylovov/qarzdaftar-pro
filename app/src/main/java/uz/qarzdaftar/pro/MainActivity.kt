@@ -1715,9 +1715,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         return result
     }
 
-    fun getPersonByName(name: String, isSupplier: Boolean): ClientRec? {
+    fun getPersonByName(name: String, isSupplier: Boolean, phone: String = ""): ClientRec? {
         val supFlag = if (isSupplier) 1 else 0
-        val c = readableDatabase.rawQuery("SELECT id, name, phone, bal_usd, bal_uzs, folder, due_date, created_at FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(name, supFlag.toString()))
+        val c = readableDatabase.rawQuery(
+            "SELECT id, name, phone, bal_usd, bal_uzs, folder, due_date, created_at FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1) ORDER BY id ASC LIMIT 1",
+            arrayOf(name, supFlag.toString(), phone, name, supFlag.toString())
+        )
         var res: ClientRec? = null
         if (c.moveToFirst()) {
             res = ClientRec(c.getInt(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getDouble(3), c.getLong(4), c.getString(5) ?: "Barchasi", c.getString(6) ?: "", c.getString(7) ?: "")
@@ -2530,7 +2533,7 @@ class MainActivity : AppCompatActivity() {
         if (phone.isBlank()) return
         if (!prefs.getBoolean("sms_enabled_$clientName", true)) return
 
-        val personRecord = db.getPersonByName(clientName, isSupplier)
+        val personRecord = db.getPersonByName(clientName, isSupplier, phone)
         val remUzs = if ((personRecord?.balUzs ?: 0L) < 0L) Math.abs(personRecord?.balUzs ?: 0L) else 0L
         val remUsd = if ((personRecord?.balUsd ?: 0.0) < 0.0) Math.abs((personRecord?.balUsd ?: 0.0).toLong()) else 0L
 
@@ -4551,7 +4554,7 @@ class MainActivity : AppCompatActivity() {
 
                 Toast.makeText(this@MainActivity, if (smsSent) "✅ Mijoz ma'lumotlari saqlandi va SMS yuborish so‘rovi yuborildi." else "✅ Mijoz ma'lumotlari saqlandi. SMS asosiy telefondan yuboriladi.", Toast.LENGTH_LONG).show()
                 sheet.dismiss()
-                val updated = db.getPersonByName(newNm, isSupplier) ?: client.copy(name = newNm, phone = newPh)
+                val updated = db.getPersonById(client.id.toLong()) ?: client.copy(name = newNm, phone = newPh)
                 onSaved(updated)
             }
         })
@@ -5165,7 +5168,7 @@ class MainActivity : AppCompatActivity() {
                             Toast.makeText(this@MainActivity, "✅ Qarz yopildi va SMS yuborildi!", Toast.LENGTH_SHORT).show()
                             dialog.dismiss()
                             renderMainWorkspace()
-                            val updatedPerson = db.getPersonByName(client.name, isSupplier)
+                            val updatedPerson = db.getPersonById(client.id.toLong())
                             if (updatedPerson != null) showPersonFullHistoryAndActionSheet(updatedPerson, isSupplier)
                         }
                     })
@@ -7396,7 +7399,7 @@ $sheetsXml  </sheets>
                     Toast.makeText(this@MainActivity, "✅ Saqlandi va $chosenCurrency qoldig'i bilan SMS yuborildi!", Toast.LENGTH_SHORT).show()
                     sheet.dismiss()
                     renderMainWorkspace()
-                    val updated = db.getPersonByName(client.name, isSupplier)
+                    val updated = db.getPersonById(client.id.toLong())
                     if (updated != null) {
                         personSelectedCurrency = chosenCurrency
                         showPersonFullHistoryAndActionSheet(updated, isSupplier)
