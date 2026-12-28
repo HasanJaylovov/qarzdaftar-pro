@@ -26,7 +26,7 @@ class V25SyncClient(
         JSONObject(request(
             "/api/v1/sync/devices/pair", token,
             JSONObject().put("code", code.trim().uppercase())
-                .put("device_id", deviceId).put("app_version", "25.0").put("device_name", deviceName)
+                .put("device_id", deviceId).put("app_version", BuildConfig.VERSION_NAME).put("device_name", deviceName)
         ))
 
     fun listDevices(token: String): JSONArray =
@@ -41,7 +41,7 @@ class V25SyncClient(
             token,
             JSONObject()
                 .put("device_id", deviceId)
-                .put("app_version", "25.0")
+                .put("app_version", BuildConfig.VERSION_NAME)
                 .put("device_name", deviceName)
         )
     }
