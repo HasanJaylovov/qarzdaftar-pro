@@ -498,7 +498,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             LEFT JOIN transactions t
               ON t.person_name = c.name
              AND t.is_supplier = c.is_supplier
-             AND COALESCE(TRIM(t.person_phone), '') = COALESCE(TRIM(c.phone), '')
+             AND (COALESCE(TRIM(t.person_phone), '') = COALESCE(TRIM(c.phone), '')
+                  OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = c.name AND c2.is_supplier = c.is_supplier) = 1)
             WHERE c.id = ?
             GROUP BY c.id
             """.trimIndent(),
@@ -598,7 +599,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val phone = c.getString(2) ?: ""
         val supplier = c.getInt(9) == 1
         val cc = db.rawQuery(
-            "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+            "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
             arrayOf(name, if (supplier) "1" else "0", phone)
         )
         val hasClient = cc.moveToFirst()
@@ -811,8 +812,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
               COALESCE(SUM(CASE WHEN currency = 'USD' THEN CASE WHEN kind = 'Chiqim' THEN -ABS(amount) ELSE ABS(amount) END ELSE 0 END), 0)
             FROM transactions
             WHERE person_name = ? AND is_supplier = ?
-              AND COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '')
-        """.trimIndent(), arrayOf(name, supplier.toString(), phone))
+              AND (COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '')
+                 OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1)
+        """.trimIndent(), arrayOf(name, supplier.toString(), phone, name, supplier.toString()))
         val hasTotals = totals.moveToFirst()
         val txUzs = if (hasTotals) totals.getLong(0) else 0L
         val txUsd = if (hasTotals) totals.getDouble(1) else 0.0
@@ -883,14 +885,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     when (change.optString("entity_type")) {
                         "client" -> 0
                         "product" -> 1
-                        "transaction" -> 2
-                        "cash_entry" -> 3
+                        "employee" -> 2
+                        "transaction" -> 3
+                        "cash_entry" -> 4
                         else -> 4
                     }
                 }
             for (change in orderedChanges) {
                 val entityType = change.optString("entity_type")
-                if (entityType !in setOf("client", "product", "transaction", "cash_entry")) continue
+                if (entityType !in setOf("client", "product", "employee", "transaction", "cash_entry")) continue
                 val remoteId = change.optString("local_id")
                 val remoteDeviceId = change.optString("source_device_id").ifBlank { "legacy" }
                 val remoteTxId = if (remoteDeviceId == "legacy") remoteId else remoteDeviceId + ":" + remoteId
@@ -917,6 +920,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             "client" -> db.update("clients", ContentValues().apply { put("folder", "Arxiv") },
                                 "id = ?", arrayOf(mappedLocalId))
                             "product" -> db.delete("products", "id = ?", arrayOf(mappedLocalId))
+                            "employee" -> db.delete("employees", "id = ?", arrayOf(mappedLocalId))
                         }
                         // Keep the client identity mapping when archived: a later restore
                         // must reactivate the same local row rather than creating a duplicate.
@@ -1108,6 +1112,31 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         // Recompute even for an already-mapped row. The previous path only
                         // recalculated after inserts, leaving owner balances stale on updates.
                         recalculateSyncedClientBalance(db, localClientId!!)
+                    }
+                    "employee" -> {
+                        val values = ContentValues().apply {
+                            put("name", payload.optString("name"))
+                            put("phone", payload.optString("phone"))
+                            put("role", payload.optString("role", "Sotuvchi"))
+                            put("salary_type", payload.optString("salary_type"))
+                        }
+                        val localId = if (mappedLocalId.isNullOrBlank()) {
+                            val existing = db.rawQuery(
+                                "SELECT id FROM employees WHERE phone = ? AND name = ? ORDER BY id ASC LIMIT 1",
+                                arrayOf(payload.optString("phone"), payload.optString("name"))
+                            )
+                            val match = if (existing.moveToFirst()) existing.getString(0) else null
+                            existing.close()
+                            if (match.isNullOrBlank()) db.insertOrThrow("employees", null, values).toString()
+                            else {
+                                db.update("employees", values, "id = ?", arrayOf(match))
+                                match
+                            }
+                        } else {
+                            db.update("employees", values, "id = ?", arrayOf(mappedLocalId))
+                            mappedLocalId
+                        }
+                        saveRemoteSyncAlias(db, entityType, remoteDeviceId, remoteId, localId)
                     }
                     "cash_entry" -> {
                         if (mappedLocalId.isNullOrBlank()) {
@@ -1557,13 +1586,13 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val status = "To'liq yopildi ($clearedAt)"
             val activeCursor = if (targetCurrency == "ALL") {
                 db.rawQuery(
-                    "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') AND status = 'Faol' ORDER BY id ASC",
-                    arrayOf(personName, supFlag.toString(), personPhone)
+                    "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND (COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1) AND status = 'Faol' ORDER BY id ASC",
+                    arrayOf(personName, supFlag.toString(), personPhone, personName, supFlag.toString())
                 )
             } else {
                 db.rawQuery(
-                    "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') AND currency = ? AND status = 'Faol' ORDER BY id ASC",
-                    arrayOf(personName, supFlag.toString(), personPhone, targetCurrency)
+                    "SELECT tx_id FROM transactions WHERE person_name = ? AND is_supplier = ? AND (COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1) AND currency = ? AND status = 'Faol' ORDER BY id ASC",
+                    arrayOf(personName, supFlag.toString(), personPhone, personName, supFlag.toString(), targetCurrency)
                 )
             }
             val activeTxIds = mutableListOf<String>()
