@@ -951,6 +951,35 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             found
                         }
                         val isNewClient = localMatchId.isNullOrBlank()
+                        if (!isNewClient) {
+                            val oldIdentity = db.rawQuery(
+                                "SELECT name, phone FROM clients WHERE id = ? LIMIT 1",
+                                arrayOf(localMatchId)
+                            )
+                            if (oldIdentity.moveToFirst()) {
+                                val oldName = oldIdentity.getString(0) ?: ""
+                                val oldPhone = oldIdentity.getString(1) ?: ""
+                                oldIdentity.close()
+                                val sameIdentityCount = android.database.DatabaseUtils.longForQuery(
+                                    db,
+                                    "SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '')",
+                                    arrayOf(oldName, if (payload.optBoolean("is_supplier")) "1" else "0", oldPhone)
+                                )
+                                if (sameIdentityCount > 1L) {
+                                    throw IllegalStateException("Existing customer identity is duplicated; remote update was not applied")
+                                }
+                                if (oldName != payload.optString("name") || oldPhone != payload.optString("phone")) {
+                                    db.execSQL(
+                                        "UPDATE transactions SET person_name = ?, person_phone = ? WHERE person_name = ? AND is_supplier = ? AND (COALESCE(TRIM(person_phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients WHERE name = ? AND is_supplier = ?) = 1)",
+                                        arrayOf<Any>(payload.optString("name"), payload.optString("phone"), oldName,
+                                            if (payload.optBoolean("is_supplier")) 1 else 0, oldPhone, oldName,
+                                            if (payload.optBoolean("is_supplier")) 1 else 0)
+                                    )
+                                }
+                            } else {
+                                oldIdentity.close()
+                            }
+                        }
                         val baselineInitialized = if (isNewClient) false else {
                             val baseline = db.rawQuery("SELECT sync_balance_initialized FROM clients WHERE id = ? LIMIT 1", arrayOf(localMatchId))
                             val initialized = baseline.moveToFirst() && baseline.getInt(0) == 1
