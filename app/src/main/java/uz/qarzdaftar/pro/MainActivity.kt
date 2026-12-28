@@ -563,24 +563,27 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 
         var queued = 0
         val transactions = db.rawQuery(
-            "SELECT tx_id, person_name, is_supplier FROM transactions WHERE tx_id IS NOT NULL AND TRIM(tx_id) != '' ORDER BY id ASC",
+            "SELECT tx_id, person_name, person_phone, is_supplier FROM transactions WHERE tx_id IS NOT NULL AND TRIM(tx_id) != '' ORDER BY id ASC",
             null
         )
         while (transactions.moveToNext() && queued < safeLimit) {
             val txId = transactions.getString(0) ?: continue
             val personName = transactions.getString(1) ?: ""
-            val isSupplier = transactions.getInt(2) == 1
+            val personPhone = transactions.getString(2) ?: ""
+            val isSupplier = transactions.getInt(3) == 1
             if (txId.isBlank()) continue
             val txSyncId = getOrCreateSyncLocalId(db, "transaction", txId)
             if (hasSyncOperationOrMap(db, "transaction", txSyncId)) continue
 
             val client = db.rawQuery(
-                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1",
-                arrayOf(personName, if (isSupplier) "1" else "0")
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
+                arrayOf(personName, if (isSupplier) "1" else "0", personPhone)
             )
-            val clientId = if (client.moveToFirst()) client.getLong(0) else null
+            val hasClient = client.moveToFirst()
+            val clientId = if (hasClient) client.getLong(0) else null
+            val ambiguousClient = hasClient && client.moveToNext()
             client.close()
-            if (clientId == null) continue
+            if (clientId == null || ambiguousClient) continue
 
             val clientSyncId = getOrCreateSyncLocalId(db, "client", clientId.toString())
             if (!hasSyncOperationOrMap(db, "client", clientSyncId)) continue
@@ -1223,9 +1226,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val db = writableDatabase
         inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
-        val c = db.rawQuery("SELECT id, due_date FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(cleanName, supFlag.toString()))
+        val c = db.rawQuery(
+            "SELECT id, due_date FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
+            arrayOf(cleanName, supFlag.toString(), phone.trim())
+        )
         if (c.moveToFirst()) {
             val id = c.getInt(0)
+            if (c.moveToNext()) {
+                c.close()
+                throw IllegalStateException("Bir xil ism va telefon bilan bir nechta mijoz topildi. Ma'lumot xavfsizligi uchun import to'xtatildi.")
+            }
+            c.moveToFirst()
             val existingDue = c.getString(1) ?: ""
             val finalDue = if (dueDate.isNotEmpty()) dueDate else existingDue
             db.execSQL("UPDATE clients SET phone = ?, bal_usd = ?, bal_uzs = ?, due_date = ? WHERE id = ?", arrayOf<Any>(phone.trim(), balUsd, balUzs, finalDue, id))
@@ -1236,8 +1247,18 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             )
         }
         c.close()
-        val saved = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
-        if (saved.moveToFirst()) enqueueClientSync(db, saved.getLong(0))
+        val saved = db.rawQuery(
+            "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+            arrayOf(cleanName, supFlag.toString(), phone.trim())
+        )
+        if (saved.moveToFirst()) {
+            val savedId = saved.getLong(0)
+            if (saved.moveToNext()) {
+                saved.close()
+                throw IllegalStateException("Mijoz identifikatori noaniq; sync yozuvi yaratilmaydi.")
+            }
+            enqueueClientSync(db, savedId)
+        }
         saved.close()
         }
         if (triggerAutoBackup) onDataChangedCallback?.invoke()
@@ -1262,11 +1283,19 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val db = writableDatabase
         inDatabaseTransaction(db) {
         val supFlag = if (isSupplier) 1 else 0
-        val c = db.rawQuery("SELECT id, bal_usd, bal_uzs, due_date FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(cleanName, supFlag.toString()))
+        val c = db.rawQuery(
+            "SELECT id, bal_usd, bal_uzs, due_date FROM clients WHERE name = ? AND is_supplier = ? AND (COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') OR (SELECT COUNT(*) FROM clients c2 WHERE c2.name = clients.name AND c2.is_supplier = clients.is_supplier) = 1) ORDER BY id ASC LIMIT 2",
+            arrayOf(cleanName, supFlag.toString(), phone.trim())
+        )
         val delta = if (kind == "Chiqim") -amount else amount
         val exactTime = nowStr()
         if (c.moveToFirst()) {
             val id = c.getInt(0)
+            if (c.moveToNext()) {
+                c.close()
+                throw IllegalStateException("Bir xil ism va telefon bilan bir nechta mijoz topildi. Qarz yozilmadi.")
+            }
+            c.moveToFirst()
             val curUsd = c.getDouble(1)
             val curUzs = c.getLong(2)
             val oldDue = c.getString(3) ?: ""
@@ -1292,8 +1321,18 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             // snapshot. This keeps opening_balances = current balance - ledger net,
             // so this new debt/payment is not counted twice on other phones.
             insertTxDirect(txId, kind, cleanName, phone.trim(), amount, currency, exactTime, dueDate, note, "Faol", isSupplier, enqueueForSync = false)
-            val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
-            if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+            val savedClient = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+                arrayOf(cleanName, supFlag.toString(), phone.trim())
+            )
+            if (savedClient.moveToFirst()) {
+                val savedId = savedClient.getLong(0)
+                if (savedClient.moveToNext()) {
+                    savedClient.close()
+                    throw IllegalStateException("Mijoz identifikatori noaniq. Sync yozuvi yaratilmaydi.")
+                }
+                enqueueClientSync(db, savedId)
+            }
             savedClient.close()
             enqueueTransactionSync(db, txId)
             if (kind == "Kirim") {
@@ -1310,8 +1349,18 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             }
         } else {
             // Profile-only edits still need to reach the shared store.
-            val savedClient = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(cleanName, supFlag.toString()))
-            if (savedClient.moveToFirst()) enqueueClientSync(db, savedClient.getLong(0))
+            val savedClient = db.rawQuery(
+                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? AND COALESCE(TRIM(phone), '') = COALESCE(TRIM(?), '') ORDER BY id ASC LIMIT 2",
+                arrayOf(cleanName, supFlag.toString(), phone.trim())
+            )
+            if (savedClient.moveToFirst()) {
+                val savedId = savedClient.getLong(0)
+                if (savedClient.moveToNext()) {
+                    savedClient.close()
+                    throw IllegalStateException("Mijoz identifikatori noaniq. Sync yozuvi yaratilmaydi.")
+                }
+                enqueueClientSync(db, savedId)
+            }
             savedClient.close()
         }
 
