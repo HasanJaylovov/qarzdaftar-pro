@@ -21,6 +21,10 @@ async def publish_sync_change(
     record = await db.scalar(
         select(SyncRecord).where(
             SyncRecord.store_id == store_id,
+            # This helper is the legacy/web feed path. Device-originated records
+            # have their own identity namespace and must never be selected or
+            # overwritten by a web mutation that happens to reuse the same local_id.
+            SyncRecord.device_id.is_(None),
             SyncRecord.entity_type == entity_type,
             SyncRecord.local_id == local_id,
         ).with_for_update()
