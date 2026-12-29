@@ -1502,7 +1502,10 @@ class MainActivity : AppCompatActivity() {
                 if (!onlineSessionVerified) {
                     val auth = client.login(phone, password, sid, storeName, storeAddress, storeCategory, mainCurrency)
                     val canonicalStoreId = auth.optString("store_id", sid)
-                    storeId = canonicalStoreId
+                    withContext(Dispatchers.Main) {
+                        storeId = canonicalStoreId
+                        saveSessionSynchronously(true)
+                    }
                     onlineSessionVerified = true
                 }
                 val remote = client.sync(phone, password, storeId, db.exportOnlineRecords())
