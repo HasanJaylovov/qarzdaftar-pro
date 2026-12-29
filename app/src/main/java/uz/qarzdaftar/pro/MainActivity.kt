@@ -2006,7 +2006,9 @@ class MainActivity : AppCompatActivity() {
 
         // When this device is signed into V25, the debt operation is queued for the
         // owner's gateway phone. Avoid sending a second copy from the cashier's SIM.
-        val ownerPhoneGatewayWillSend = kind == "Chiqim" && V25SessionStore(this).load() != null
+        val ownerPhoneGatewayWillSend = kind == "Chiqim" &&
+            V25SessionStore(this).load() != null &&
+            !SmsGatewayTokenStore(this).loadToken().isNullOrBlank()
         if (isAutoSmsEnabled && !ownerPhoneGatewayWillSend) {
             sendAutoSms(phone, smsText)
         }
