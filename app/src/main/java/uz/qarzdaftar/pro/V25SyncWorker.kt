@@ -36,8 +36,8 @@ class V25SyncWorker(
 
             suspend fun pullAll(): Boolean {
                 repeat(20) {
-                    val page = client.pull(session.accessToken, deviceId, database.getSyncCursor(), 100)
-                    database.applyPulledChanges(page.changes, page.nextCursor)
+                    val page = client.pull(session.accessToken, deviceId, database.getSyncCursor(session.storeId), 100)
+                    database.applyPulledChanges(page.changes, page.nextCursor, session.storeId)
                     if (!page.hasMore) return true
                 }
                 return false
