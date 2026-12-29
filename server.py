@@ -92,6 +92,106 @@ def api_status(store_id):
     })
 
 @app.route("/admin", methods=["GET"])
+
+# QarzFy V11 online multi-device storage (kassa/POS intentionally excluded)
+import hashlib
+import json
+
+
+def _v11_phone(value):
+    return "".join(ch for ch in str(value or "") if ch.isdigit())
+
+
+def _v11_init():
+    conn = sqlite3.connect("qarzdaftar.db")
+    conn.execute("""CREATE TABLE IF NOT EXISTS v11_accounts (
+        phone TEXT PRIMARY KEY, password_hash TEXT NOT NULL, store_id TEXT NOT NULL,
+        store_name TEXT NOT NULL, store_address TEXT DEFAULT '', store_category TEXT DEFAULT 'Umumiy',
+        currency TEXT DEFAULT 'UZS', created_at TEXT NOT NULL
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS v11_records (
+        store_id TEXT NOT NULL, entity_type TEXT NOT NULL, entity_key TEXT NOT NULL,
+        payload TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY (store_id, entity_type, entity_key)
+    )""")
+    conn.commit()
+    conn.close()
+
+
+_v11_init()
+
+
+@app.route("/api/v11/login", methods=["POST"])
+def v11_login():
+    data = request.get_json(silent=True) or {}
+    phone = _v11_phone(data.get("phone"))
+    password = str(data.get("password") or "")
+    name = str(data.get("store_name") or "Do'kon").strip()[:120]
+    address = str(data.get("store_address") or "")[:250]
+    category = str(data.get("store_category") or "Umumiy")[:80]
+    currency = str(data.get("currency") or "UZS")[:8]
+    if len(phone) < 9 or not password:
+        return jsonify({"error": "Telefon va parol noto'g'ri"}), 400
+    password_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    store_id = "QF-" + hashlib.sha256(phone.encode("utf-8")).hexdigest()[:12].upper()
+    conn = sqlite3.connect("qarzdaftar.db")
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM v11_accounts WHERE phone = ?", (phone,)).fetchone()
+    if row:
+        if row["password_hash"] != password_hash:
+            conn.close()
+            return jsonify({"error": "Telefon raqam yoki parol noto'g'ri"}), 401
+        store_id = row["store_id"]
+        name = row["store_name"]
+        address = row["store_address"]
+        category = row["store_category"]
+        currency = row["currency"]
+    else:
+        conn.execute("INSERT INTO v11_accounts(phone,password_hash,store_id,store_name,store_address,store_category,currency,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                     (phone,password_hash,store_id,name,address,category,currency,datetime.now().isoformat()))
+    conn.execute("INSERT OR IGNORE INTO stores(store_id,store_name,phone,is_active,expires_at) VALUES(?,?,?,0,'2000-01-01')", (store_id,name,phone))
+    conn.commit()
+    conn.close()
+    return jsonify({"status":"ok","store_id":store_id,"store_name":name,"store_address":address,"store_category":category,"currency":currency})
+
+
+@app.route("/api/v11/sync", methods=["POST"])
+def v11_sync():
+    data = request.get_json(silent=True) or {}
+    store_id = str(data.get("store_id") or "").strip().upper()
+    phone = _v11_phone(data.get("phone"))
+    password = str(data.get("password") or "")
+    incoming = data.get("records") or []
+    if not store_id or not phone or not password or not isinstance(incoming, list):
+        return jsonify({"error":"Sync so'rovi noto'g'ri"}), 400
+    password_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    conn = sqlite3.connect("qarzdaftar.db")
+    conn.row_factory = sqlite3.Row
+    account = conn.execute("SELECT store_id,password_hash FROM v11_accounts WHERE phone=?", (phone,)).fetchone()
+    if not account or account["store_id"] != store_id or account["password_hash"] != password_hash:
+        conn.close()
+        return jsonify({"error":"Hisob tasdiqlanmadi"}), 401
+    now = datetime.now().isoformat()
+    for item in incoming[:10000]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("type") or "")
+        key = str(item.get("key") or "")
+        payload = item.get("data")
+        if kind not in ("client","transaction","product","employee") or not key or not isinstance(payload, dict):
+            continue
+        updated = str(item.get("updated_at") or now)
+        conn.execute("""INSERT INTO v11_records(store_id,entity_type,entity_key,payload,updated_at)
+            VALUES(?,?,?,?,?) ON CONFLICT(store_id,entity_type,entity_key) DO UPDATE SET
+            payload=excluded.payload, updated_at=excluded.updated_at
+            WHERE excluded.updated_at >= v11_records.updated_at""",
+            (store_id,kind,key,json.dumps(payload,ensure_ascii=False,separators=(",",":")),updated))
+    conn.commit()
+    rows = conn.execute("SELECT entity_type,entity_key,payload,updated_at FROM v11_records WHERE store_id=? ORDER BY entity_type,entity_key", (store_id,)).fetchall()
+    conn.close()
+    return jsonify({"status":"ok","records":[{"type":r["entity_type"],"key":r["entity_key"],"data":json.loads(r["payload"]),"updated_at":r["updated_at"]} for r in rows]})
+
+@app.route("/admin", methods=["GET"])
 def admin_panel():
     conn = sqlite3.connect("qarzdaftar.db")
     c = conn.cursor()
