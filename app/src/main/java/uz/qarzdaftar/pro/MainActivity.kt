@@ -616,22 +616,22 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         val q=database.rawQuery("SELECT id,updated_at FROM transactions WHERE sync_key=?",arrayOf(key))
                         val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
                         val a=arrayOf<Any>(data.optString("tx_id"),data.optString("kind"),data.optString("person_name"),data.optString("person_phone"),data.optLong("amount"),data.optString("currency"),data.optString("date"),data.optString("due_date"),data.optString("note"),data.optString("status"),data.optInt("is_supplier"))
-                        if (!found) { changed = true; database.execSQL("INSERT INTO transactions(tx_id,kind,person_name,person_phone,amount,currency,date,due_date,note,status,is_supplier,sync_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",a+arrayOf<Any>(key,stamp)) }
-                        else if (stamp > local) { changed = true; database.execSQL("UPDATE transactions SET tx_id=?,kind=?,person_name=?,person_phone=?,amount=?,currency=?,date=?,due_date=?,note=?,status=?,is_supplier=?,updated_at=? WHERE id=?",a+arrayOf<Any>(stamp,id)) }
+                        if (!found) { changed = true; database.execSQL("INSERT INTO transactions(tx_id,kind,person_name,person_phone,amount,currency,date,due_date,note,status,is_supplier,sync_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf<Any>(*a,key,stamp)) }
+                        else if (stamp > local) { changed = true; database.execSQL("UPDATE transactions SET tx_id=?,kind=?,person_name=?,person_phone=?,amount=?,currency=?,date=?,due_date=?,note=?,status=?,is_supplier=?,updated_at=? WHERE id=?",arrayOf<Any>(*a,stamp,id)) }
                     }
                     "product" -> {
                         val q=database.rawQuery("SELECT id,updated_at FROM products WHERE sync_key=?",arrayOf(key))
                         val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
                         val a=arrayOf<Any>(data.optString("name"),data.optString("barcode"),data.optInt("qty"),data.optString("unit"),data.optLong("cost_price"),data.optLong("sale_price"),data.optString("currency"),data.optString("supplier"))
-                        if (!found) { changed = true; database.execSQL("INSERT INTO products(name,barcode,qty,unit,cost_price,sale_price,currency,supplier,sync_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",a+arrayOf<Any>(key,stamp)) }
-                        else if (stamp > local) { changed = true; database.execSQL("UPDATE products SET name=?,barcode=?,qty=?,unit=?,cost_price=?,sale_price=?,currency=?,supplier=?,updated_at=? WHERE id=?",a+arrayOf<Any>(stamp,id)) }
+                        if (!found) { changed = true; database.execSQL("INSERT INTO products(name,barcode,qty,unit,cost_price,sale_price,currency,supplier,sync_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",arrayOf<Any>(*a,key,stamp)) }
+                        else if (stamp > local) { changed = true; database.execSQL("UPDATE products SET name=?,barcode=?,qty=?,unit=?,cost_price=?,sale_price=?,currency=?,supplier=?,updated_at=? WHERE id=?",arrayOf<Any>(*a,stamp,id)) }
                     }
                     "employee" -> {
                         val q=database.rawQuery("SELECT id,updated_at FROM employees WHERE sync_key=?",arrayOf(key))
                         val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
                         val a=arrayOf<Any>(data.optString("name"),data.optString("phone"),data.optString("role"),data.optString("salary_type"))
-                        if (!found) { changed = true; database.execSQL("INSERT INTO employees(name,phone,role,salary_type,sync_key,updated_at) VALUES(?,?,?,?,?,?)",a+arrayOf<Any>(key,stamp)) }
-                        else if (stamp > local) { changed = true; database.execSQL("UPDATE employees SET name=?,phone=?,role=?,salary_type=?,updated_at=? WHERE id=?",a+arrayOf<Any>(stamp,id)) }
+                        if (!found) { changed = true; database.execSQL("INSERT INTO employees(name,phone,role,salary_type,sync_key,updated_at) VALUES(?,?,?,?,?,?)",arrayOf<Any>(*a,key,stamp)) }
+                        else if (stamp > local) { changed = true; database.execSQL("UPDATE employees SET name=?,phone=?,role=?,salary_type=?,updated_at=? WHERE id=?",arrayOf<Any>(*a,stamp,id)) }
                     }
                 }
             }
