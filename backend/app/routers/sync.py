@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -644,7 +644,38 @@ async def push_changes(
             if record is not None:
                 record.device_id = payload.device_id
                 legacy_identity_adopted = True
-        current_version = record.version if record is not None else 0
+        # A device that pulled an existing record has the original sync_key but
+        # may not yet have a SyncRecord row under its own device_id. Resolve the
+        # canonical identity and compare against the newest version across all
+        # device aliases, otherwise the second phone is incorrectly treated as v0.
+        identity_ids = await db.scalars(select(SyncEntityIdentity.domain_entity_id).where(
+            SyncEntityIdentity.store_id == ctx.store_id,
+            SyncEntityIdentity.entity_type == operation.entity_type,
+            SyncEntityIdentity.local_id == operation.local_id,
+        ).distinct())
+        unique_domain_ids = set(identity_ids.all())
+        shared_versions = []
+        if len(unique_domain_ids) == 1:
+            domain_id = next(iter(unique_domain_ids))
+            version_rows = await db.scalars(
+                select(SyncRecord.version)
+                .join(SyncEntityIdentity, and_(
+                    SyncRecord.store_id == SyncEntityIdentity.store_id,
+                    SyncRecord.device_id == SyncEntityIdentity.device_id,
+                    SyncRecord.entity_type == SyncEntityIdentity.entity_type,
+                    SyncRecord.local_id == SyncEntityIdentity.local_id,
+                ))
+                .where(
+                    SyncEntityIdentity.store_id == ctx.store_id,
+                    SyncEntityIdentity.entity_type == operation.entity_type,
+                    SyncEntityIdentity.domain_entity_id == domain_id,
+                )
+            )
+            shared_versions = list(version_rows.all())
+        current_version = max(
+            [record.version if record is not None else 0, *shared_versions],
+            default=0,
+        )
         if current_version != operation.expected_version:
             results.append(OperationResult(
                 operation_id=operation.operation_id, status="conflict",
