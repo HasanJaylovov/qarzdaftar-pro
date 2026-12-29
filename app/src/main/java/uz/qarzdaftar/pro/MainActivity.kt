@@ -1362,6 +1362,15 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
 }
 
 class MainActivity : AppCompatActivity() {
+    private val v25SyncHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val v25SyncPoll = object : Runnable {
+        override fun run() {
+            if (V25SessionStore(this@MainActivity).load() != null) {
+                V25SyncScheduler.kick(this@MainActivity)
+            }
+            v25SyncHandler.postDelayed(this, 8_000L)
+        }
+    }
     private var isRemoteSyncRunning = false
     private val remoteAdminBaseUrl = "https://hasanjaylovov.pythonanywhere.com"
     private var lastBackgroundTimestampMs = 0L
@@ -1505,6 +1514,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        v25SyncHandler.removeCallbacks(v25SyncPoll)
         super.onPause()
         lastBackgroundTimestampMs = System.currentTimeMillis()
         lastInteractionTimeMs = System.currentTimeMillis()
@@ -1531,6 +1541,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        v25SyncHandler.removeCallbacks(v25SyncPoll)
+        if (V25SessionStore(this).load() != null) {
+            v25SyncHandler.postDelayed(v25SyncPoll, 8_000L)
+        }
         if (!SmsGatewayTokenStore(this).loadToken().isNullOrBlank()) {
             OwnerPhoneSmsScheduler.start(this)
         }
