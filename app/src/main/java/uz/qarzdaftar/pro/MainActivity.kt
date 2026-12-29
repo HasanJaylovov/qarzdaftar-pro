@@ -528,8 +528,11 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     fun exportOnlineRecords(): JSONArray {
         val out = JSONArray()
         val database = writableDatabase
+        database.execSQL("UPDATE clients SET sync_key='client:' || lower(trim(name)) || ':' || is_supplier WHERE sync_key IS NULL OR sync_key=''")
+        database.execSQL("UPDATE transactions SET sync_key='tx:' || tx_id WHERE sync_key IS NULL OR sync_key=''")
+        database.execSQL("UPDATE products SET sync_key='product:' || lower(trim(name)) || ':' || lower(trim(barcode)) WHERE sync_key IS NULL OR sync_key=''")
+        database.execSQL("UPDATE employees SET sync_key='employee:' || lower(trim(phone)) || ':' || lower(trim(name)) WHERE sync_key IS NULL OR sync_key=''")
         for (table in listOf("clients", "transactions", "products", "employees")) {
-            database.execSQL("UPDATE $table SET sync_key=lower(hex(randomblob(16))) WHERE sync_key IS NULL OR sync_key=''")
             database.execSQL("UPDATE $table SET updated_at=? WHERE updated_at IS NULL OR updated_at=''", arrayOf(nowStamp()))
         }
         fun export(type: String, sql: String, payload: (android.database.Cursor) -> JSONObject) {
