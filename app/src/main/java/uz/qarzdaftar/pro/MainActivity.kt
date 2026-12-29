@@ -7753,10 +7753,8 @@ $sheetsXml  </sheets>
                     Toast.makeText(this@MainActivity, "Telefon raqam va parolni kiriting!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                if (savedStore.isEmpty()) {
-                    renderSeparateRegisterPage()
-                    return@setOnClickListener
-                }
+                // A fresh device has no local store preferences. Never force registration
+                // for that reason: authenticate against the shared V25 account first.
                 performV25Login(ph, pw, savedStore, savedOwner, savedCat, savedCountry)
             }
         })
