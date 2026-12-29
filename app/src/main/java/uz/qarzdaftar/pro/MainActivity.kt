@@ -216,7 +216,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         for (table in listOf("clients", "transactions", "products", "employees")) {
             db.execSQL("UPDATE clients SET sync_key='client:' || lower(trim(name)) || ':' || is_supplier WHERE sync_key IS NULL OR sync_key=''")
             db.execSQL("UPDATE transactions SET tx_id='D-' || lower(hex(randomblob(12))) WHERE tx_id IS NULL OR tx_id=''")
-        db.execSQL("UPDATE transactions SET sync_key='tx:' || tx_id WHERE sync_key IS NULL OR sync_key=''")
+        db.execSQL("UPDATE transactions SET sync_key='tx:' || tx_id || ':' || date || ':' || lower(trim(person_name)) || ':' || amount || ':' || kind || ':' || currency WHERE sync_key IS NULL OR sync_key=''")
             db.execSQL("UPDATE products SET sync_key='product:' || lower(trim(name)) || ':' || lower(trim(barcode)) WHERE sync_key IS NULL OR sync_key=''")
             db.execSQL("UPDATE employees SET sync_key='employee:' || lower(trim(phone)) || ':' || lower(trim(name)) WHERE sync_key IS NULL OR sync_key=''")
             db.execSQL("UPDATE $table SET updated_at = ? WHERE updated_at IS NULL OR updated_at = ''", arrayOf(stamp))
@@ -544,7 +544,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val out = JSONArray()
         val database = writableDatabase
         database.execSQL("UPDATE clients SET sync_key='client:' || lower(trim(name)) || ':' || is_supplier WHERE sync_key IS NULL OR sync_key=''")
-        database.execSQL("UPDATE transactions SET sync_key='tx:' || tx_id WHERE sync_key IS NULL OR sync_key=''")
+        database.execSQL("UPDATE transactions SET sync_key='tx:' || tx_id || ':' || date || ':' || lower(trim(person_name)) || ':' || amount || ':' || kind || ':' || currency WHERE sync_key IS NULL OR sync_key=''")
         database.execSQL("UPDATE products SET sync_key='product:' || lower(trim(name)) || ':' || lower(trim(barcode)) WHERE sync_key IS NULL OR sync_key=''")
         database.execSQL("UPDATE employees SET sync_key='employee:' || lower(trim(phone)) || ':' || lower(trim(name)) WHERE sync_key IS NULL OR sync_key=''")
         for (table in listOf("clients", "transactions", "products", "employees")) {
