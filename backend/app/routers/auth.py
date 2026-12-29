@@ -22,7 +22,12 @@ SUBSCRIPTION_CACHE_TTL = timedelta(minutes=5)
 
 
 def _phone_digits(value: str) -> str:
-    return "".join(character for character in value if character.isdigit())
+    digits = "".join(character for character in value if character.isdigit())
+    if len(digits) == 9:
+        return "998" + digits
+    if len(digits) == 12 and digits.startswith("998"):
+        return digits
+    return digits
 
 
 async def _find_user_by_phone(db: AsyncSession, phone: str) -> User | None:
