@@ -1136,6 +1136,16 @@ class MainActivity : AppCompatActivity() {
         rootLayout = findViewById(R.id.mainContentLayout)
 
         loadPrefsAndRestoreSession()
+        val v25Session = V25SessionStore(this).load()
+        if (v25Session != null) {
+            isLoggedIn = true
+            storeId = v25Session.storeId
+            if (userPhone.isBlank()) userPhone = prefs.getString("user_phone", "") ?: ""
+            V25SyncScheduler.start(this)
+        } else {
+            isLoggedIn = false
+        }
+
         
 
         if (!isLoggedIn || userPhone.isBlank()) {
@@ -1289,7 +1299,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle("🚪 Hisobdan chiqish")
             .setMessage("Haqiqatan ham hisobingizdan chiqmoqchimisiz?\n\nBarcha ma'lumotlaringiz Download/QarzFy papkasida va dastur xotirasida 100% saqlanib qoladi!")
             .setPositiveButton("Chiqish") { _, _ ->
-                prefs.edit().putBoolean("is_logged_in", false).commit()
+                V25SessionStore(this@MainActivity).clear()
+                V25SyncScheduler.stop(this@MainActivity)
+                prefs.edit().putBoolean("is_logged_in", false).putBoolean("v12_auth_done", false).commit()
                 isLoggedIn = false
                 isLeftEdgeOpen = false
                 isRightEdgeOpen = false
@@ -7141,6 +7153,113 @@ $sheetsXml  </sheets>
         }
     }
 
+    private fun performV25Login(
+        phone: String,
+        password: String,
+        savedStore: String,
+        savedOwner: String,
+        savedCategory: String,
+        savedCountry: String
+    ) {
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val repository = V25AuthRepository(this@MainActivity)
+                when (val result = repository.login(phone, password)) {
+                    is V25AuthClient.LoginResult.Authenticated -> {
+                        val session = result.session
+                        userPhone = phone.trim()
+                        userPassword = password
+                        storeId = session.storeId
+                        storeName = savedStore.ifBlank { "Do'kon" }
+                        ownerName = savedOwner.ifBlank { storeName }
+                        storeCategory = savedCategory.ifBlank { "Do'kon" }
+                        storeCountry = savedCountry.ifBlank { "O'zbekiston" }
+                        isRegisterMode = false
+                        saveSessionSynchronously(true)
+                        V25SyncScheduler.start(this@MainActivity)
+                        Toast.makeText(this@MainActivity, "Online hisobga muvaffaqiyatli kirildi.", Toast.LENGTH_LONG).show()
+                        renderMainWorkspace()
+                    }
+                    is V25AuthClient.LoginResult.SelectStore -> {
+                        val choices = result.stores
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Do'konni tanlang")
+                            .setItems(choices.map { it.storeName + " · " + it.role }.toTypedArray()) { _, index ->
+                                CoroutineScope(Dispatchers.Main).launch {
+                                    try {
+                                        val selected = repository.login(phone, password, choices[index].storeId)
+                                        if (selected is V25AuthClient.LoginResult.Authenticated) {
+                                            val session = selected.session
+                                            userPhone = phone.trim()
+                                            userPassword = password
+                                            storeId = session.storeId
+                                            storeName = choices[index].storeName
+                                            ownerName = savedOwner.ifBlank { storeName }
+                                            storeCategory = savedCategory.ifBlank { "Do'kon" }
+                                            storeCountry = savedCountry.ifBlank { "O'zbekiston" }
+                                            saveSessionSynchronously(true)
+                                            V25SyncScheduler.start(this@MainActivity)
+                                            renderMainWorkspace()
+                                        }
+                                    } catch (error: Exception) {
+                                        Toast.makeText(this@MainActivity, error.message ?: "Online kirish amalga oshmadi.", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Bekor qilish", null)
+                            .show()
+                    }
+                }
+            } catch (error: Exception) {
+                Toast.makeText(this@MainActivity, error.message ?: "Online kirish amalga oshmadi.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun performV25Register(
+        phone: String,
+        fullName: String,
+        storeNameValue: String,
+        password: String,
+        category: String,
+        country: String
+    ) {
+        if (password.length !in 10..128) {
+            Toast.makeText(this, "Parol 10–128 belgidan iborat bo'lishi kerak.", Toast.LENGTH_LONG).show()
+            return
+        }
+        CoroutineScope(Dispatchers.Main).launch {
+            try {
+                val session = V25AuthRepository(this@MainActivity).register(
+                    phone = phone,
+                    fullName = fullName,
+                    storeName = storeNameValue,
+                    password = password
+                )
+                userPhone = phone.trim()
+                userPassword = password
+                storeId = session.storeId
+                storeName = storeNameValue.trim()
+                ownerName = fullName.trim()
+                storeCategory = category
+                storeCountry = country
+                if (trialStartMillis == 0L) trialStartMillis = System.currentTimeMillis()
+                isRegisterMode = false
+                saveSessionSynchronously(true)
+                prefs.edit()
+                    .putString("owner_name", ownerName)
+                    .putString("store_country", storeCountry)
+                    .putLong("trial_start_ms", trialStartMillis)
+                    .apply()
+                V25SyncScheduler.start(this@MainActivity)
+                Toast.makeText(this@MainActivity, "Ro'yxatdan o'tish muvaffaqiyatli yakunlandi.", Toast.LENGTH_LONG).show()
+                renderMainWorkspace()
+            } catch (error: Exception) {
+                Toast.makeText(this@MainActivity, error.message ?: "Ro'yxatdan o'tishda xatolik.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun renderSeparateLoginPage() {
         isRegisterMode = false
         rootLayout.removeAllViews()
@@ -7260,17 +7379,7 @@ $sheetsXml  </sheets>
                     renderSeparateRegisterPage()
                     return@setOnClickListener
                 }
-                storeName = savedStore
-                ownerName = savedOwner.ifEmpty { savedStore }
-                storeCategory = savedCat
-                storeCountry = savedCountry
-                userPhone = ph
-                isLoggedIn = true
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("user_phone", userPhone)
-                    .apply()
-                renderMainWorkspace()
+                performV25Login(ph, pw, savedStore, savedOwner, savedCat, savedCountry)
             }
         })
 
@@ -7450,27 +7559,14 @@ $sheetsXml  </sheets>
                     Toast.makeText(this@MainActivity, "Barcha maydonlarni to'ldiring!", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                storeCategory = selectedCat
-                storeCountry = selectedCountry
-                storeName = stName
-                ownerName = owName.ifEmpty { stName }
-                userPhone = ph
-                if (storeId.isEmpty()) storeId = "QF-" + (10000 + Random().nextInt(90000))
-                if (trialStartMillis == 0L) trialStartMillis = System.currentTimeMillis()
-                isLoggedIn = true
-                isRegisterMode = false
-
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("store_category", storeCategory)
-                    .putString("store_country", storeCountry)
-                    .putString("store_name", storeName)
-                    .putString("owner_name", ownerName)
-                    .putString("user_phone", userPhone)
-                    .putString("store_id", storeId)
-                    .putLong("trial_start_ms", trialStartMillis)
-                    .apply()
-                renderMainWorkspace()
+                performV25Register(
+                    phone = ph,
+                    fullName = owName.ifEmpty { stName },
+                    storeNameValue = stName,
+                    password = pw,
+                    category = selectedCat,
+                    country = selectedCountry
+                )
             }
         })
 
