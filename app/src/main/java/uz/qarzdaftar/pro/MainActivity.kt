@@ -299,7 +299,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val id = c.getInt(0)
             val existingDue = c.getString(1) ?: ""
             val finalDue = if (dueDate.isNotEmpty()) dueDate else existingDue
-            db.execSQL("UPDATE clients SET phone = ?, bal_usd = ?, bal_uzs = ?, due_date = ? WHERE id = ?", arrayOf<Any>(phone.trim(), balUsd, balUzs, finalDue, id))
+            db.execSQL("UPDATE clients SET phone = ?, bal_usd = ?, bal_uzs = ?, due_date = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(phone.trim(), balUsd, balUzs, finalDue, nowStamp(), id))
         } else {
             db.execSQL(
                 "INSERT INTO clients (name, phone, bal_usd, bal_uzs, folder, due_date, created_at, is_supplier) VALUES (?, ?, ?, ?, 'Barchasi', ?, ?, ?)",
@@ -333,9 +333,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val oldDue = c.getString(3) ?: ""
             val newDue = if (dueDate.isNotBlank()) dueDate else oldDue
             if (currency == "USD") {
-                db.execSQL("UPDATE clients SET bal_usd = ?, due_date = ? WHERE id = ?", arrayOf<Any>(curUsd + delta, newDue, id))
+                db.execSQL("UPDATE clients SET bal_usd = ?, due_date = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(curUsd + delta, newDue, nowStamp(), id))
             } else {
-                db.execSQL("UPDATE clients SET bal_uzs = ?, due_date = ? WHERE id = ?", arrayOf<Any>(curUzs + delta, newDue, id))
+                db.execSQL("UPDATE clients SET bal_uzs = ?, due_date = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(curUzs + delta, newDue, nowStamp(), id))
             }
         } else {
             val initUsd = if (currency == "USD") delta.toDouble() else 0.0
@@ -361,7 +361,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val db = writableDatabase
         val delTime = nowStr()
         val newStatus = "O'chirildi ($delTime)"
-        db.execSQL("UPDATE transactions SET status = ? WHERE id = ?", arrayOf<Any>(newStatus, tx.id))
+        db.execSQL("UPDATE transactions SET status = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(newStatus, nowStamp(), tx.id))
 
         val supFlag = if (tx.isSupplier) 1 else 0
         val c = db.rawQuery("SELECT id, bal_usd, bal_uzs FROM clients WHERE name = ? AND is_supplier = ?", arrayOf(tx.personName, supFlag.toString()))
@@ -372,9 +372,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             // Agar oldin Chiqim (qarz) bo'lgan bo'lsa, o'chirilganda balansga +amount qaytadi
             val revertDelta = if (tx.kind == "Chiqim") tx.amount else -tx.amount
             if (tx.currency == "USD") {
-                db.execSQL("UPDATE clients SET bal_usd = ? WHERE id = ?", arrayOf<Any>(curUsd + revertDelta, clientId))
+                db.execSQL("UPDATE clients SET bal_usd = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(curUsd + revertDelta, nowStamp(), clientId))
             } else {
-                db.execSQL("UPDATE clients SET bal_uzs = ? WHERE id = ?", arrayOf<Any>(curUzs + revertDelta, clientId))
+                db.execSQL("UPDATE clients SET bal_uzs = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(curUzs + revertDelta, nowStamp(), clientId))
             }
         }
         c.close()
