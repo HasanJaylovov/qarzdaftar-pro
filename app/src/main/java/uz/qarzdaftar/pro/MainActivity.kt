@@ -529,6 +529,16 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         return list
     }
 
+    fun normalizeOpeningBalancesFromCurrentTotals() {
+        writableDatabase.execSQL("""UPDATE clients SET
+            opening_bal_usd=bal_usd-COALESCE((SELECT SUM(CASE WHEN t.kind='Chiqim' THEN -t.amount ELSE t.amount END)
+                FROM transactions t WHERE t.person_name=clients.name AND t.is_supplier=clients.is_supplier
+                AND t.currency='USD' AND t.status NOT LIKE 'O''chirildi%'),0),
+            opening_bal_uzs=bal_uzs-COALESCE((SELECT SUM(CASE WHEN t.kind='Chiqim' THEN -t.amount ELSE t.amount END)
+                FROM transactions t WHERE t.person_name=clients.name AND t.is_supplier=clients.is_supplier
+                AND t.currency='UZS' AND t.status NOT LIKE 'O''chirildi%'),0)""")
+    }
+
     fun exportOnlineRecords(): JSONArray {
         val out = JSONArray()
         val database = writableDatabase
@@ -1511,7 +1521,7 @@ class MainActivity : AppCompatActivity() {
                 val remote = client.sync(phone, password, storeId, db.exportOnlineRecords())
                 db.applyOnlineRecords(remote)
                 withContext(Dispatchers.Main) {
-                    if (isLoggedIn && storeId == sid) renderMainWorkspace()
+                    if (isLoggedIn) renderMainWorkspace()
                 }
             } catch (e: Exception) {
                 android.util.Log.w("QarzFyOnlineSync", "Sync failed: ${e.message}")
@@ -3653,6 +3663,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        db.normalizeOpeningBalancesFromCurrentTotals()
         if (triggerBackup && totalImported > 0) {
             db.onDataChangedCallback?.invoke()
         }
