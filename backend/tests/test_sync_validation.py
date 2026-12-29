@@ -10,6 +10,13 @@ def test_client_opening_balances_keep_currencies_separate():
     })
 
 
+def test_client_opening_balances_accept_signed_legacy_values():
+    validate_sync_payload("client", "upsert", {
+        "name": "Ali",
+        "opening_balances": {"UZS": "-150000.00", "USD": "-12.50"},
+    })
+
+
 def test_client_rejects_unsupported_opening_balance_currency():
     with pytest.raises(ValueError, match="Unsupported opening-balance currency"):
         validate_sync_payload("client", "upsert", {
