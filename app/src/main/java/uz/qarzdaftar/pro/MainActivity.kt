@@ -655,9 +655,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                 }
                                 localId = db.insertOrThrow("clients", null, values)
                             } else {
+                                val oldPerson = db.rawQuery("SELECT name FROM clients WHERE id = ? LIMIT 1", arrayOf(localId.toString()))
+                                val oldName = if (oldPerson.moveToFirst()) oldPerson.getString(0) ?: "" else ""
+                                oldPerson.close()
+                                val newName = payload.optString("name")
+                                val newPhone = payload.optString("phone")
                                 val values = ContentValues().apply {
-                                    put("name", payload.optString("name"))
-                                    put("phone", payload.optString("phone"))
+                                    put("name", newName)
+                                    put("phone", newPhone)
                                     put("address", payload.optString("address"))
                                     put("folder", payload.optString("folder", "Barchasi"))
                                     put("due_date", payload.optString("due_date"))
@@ -667,6 +672,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                                     put("sync_key", remoteId)
                                 }
                                 db.update("clients", values, "id = ?", arrayOf(localId.toString()))
+                                if (oldName.isNotBlank() && oldName != newName) {
+                                    db.execSQL(
+                                        "UPDATE transactions SET person_name = ?, person_phone = ? WHERE person_name = ? AND is_supplier = ?",
+                                        arrayOf(newName, newPhone, oldName, supplier)
+                                    )
+                                }
                             }
                             savePulledMapping(db, type, remoteId, localId.toString(), version)
                         }
