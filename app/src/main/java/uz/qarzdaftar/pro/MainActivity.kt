@@ -744,11 +744,19 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (isLoggedIn && userPhone.isNotBlank()) {
             triggerOnlineSync()
+            onlineSyncHandler.removeCallbacks(onlineSyncPoll)
+            onlineSyncHandler.postDelayed(onlineSyncPoll, 8000L)
             checkServerSubscriptionAndRender()
         }
     }
 
+    override fun onPause() {
+        onlineSyncHandler.removeCallbacks(onlineSyncPoll)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        onlineSyncHandler.removeCallbacks(onlineSyncPoll)
         ttsEngine?.shutdown()
         super.onDestroy()
     }
@@ -1502,6 +1510,13 @@ class MainActivity : AppCompatActivity() {
 
     private val onlineSyncGate = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var onlineSessionVerified = false
+    private val onlineSyncHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val onlineSyncPoll = object : Runnable {
+        override fun run() {
+            if (isLoggedIn) triggerOnlineSync()
+            onlineSyncHandler.postDelayed(this, 8000L)
+        }
+    }
 
     private fun triggerOnlineSync() {
         if (!isLoggedIn || userPhone.isBlank() || userPassword.isBlank()) return
@@ -1522,8 +1537,8 @@ class MainActivity : AppCompatActivity() {
                     onlineSessionVerified = true
                 }
                 val remote = client.sync(phone, password, storeId, db.exportOnlineRecords())
-                db.applyOnlineRecords(remote)
-                withContext(Dispatchers.Main) {
+                val changed = db.applyOnlineRecords(remote)
+                if (changed) withContext(Dispatchers.Main) {
                     if (isLoggedIn) renderMainWorkspace()
                 }
             } catch (e: Exception) {
