@@ -33,39 +33,57 @@ class V25SyncWorker(
             client.registerDevice(session.accessToken, deviceId, deviceName)
 
             val database = QarzFyDatabase(applicationContext)
-            val pending = database.getPendingSyncOperations(50)
-            if (pending.isEmpty()) return@withContext Result.success()
 
-            val results = client.push(session.accessToken, deviceId, pending)
+            suspend fun pullAll(): Boolean {
+                repeat(20) {
+                    val page = client.pull(session.accessToken, deviceId, database.getSyncCursor(), 100)
+                    database.applyPulledChanges(page.changes, page.nextCursor)
+                    if (!page.hasMore) return true
+                }
+                return false
+            }
+
+            // Pull first so a second phone can map records already present in the cloud
+            // before it queues its own local V11/V25 data for migration.
+            if (!pullAll()) return@withContext Result.retry()
+            database.seedExistingRecordsForSync()
+
+            val pending = database.getPendingSyncOperations(50)
+            if (pending.isNotEmpty()) {
+                val results = client.push(session.accessToken, deviceId, pending)
+                val handled = HashSet<String>()
+                for (index in 0 until results.length()) {
+                    val result = results.optJSONObject(index) ?: continue
+                    val operationId = result.optString("operation_id")
+                    if (operationId.isBlank()) continue
+                    val operation = pending.firstOrNull { it.operationId == operationId } ?: continue
+                    when (result.optString("status")) {
+                        "accepted", "already_applied" -> {
+                            database.acknowledgeSyncOperation(
+                                operationId,
+                                operation.entityType,
+                                operation.localId,
+                                result.optInt("version", operation.expectedVersion + 1)
+                            )
+                            handled.add(operationId)
+                        }
+                        "conflict", "rejected" -> {
+                            database.markSyncOperationConflict(
+                                operationId,
+                                result.optString("error").ifBlank { "Server rejected this sync operation" }
+                            )
+                            handled.add(operationId)
+                        }
+                    }
+                }
+                if (handled.size < pending.size || pending.size >= 50) return@withContext Result.retry()
+            }
+
+            if (!pullAll()) return@withContext Result.retry()
             if (!SmsGatewayTokenStore(applicationContext).loadToken().isNullOrBlank()) {
                 OwnerPhoneSmsScheduler.start(applicationContext)
             }
-            val handled = HashSet<String>()
-            for (index in 0 until results.length()) {
-                val result = results.optJSONObject(index) ?: continue
-                val operationId = result.optString("operation_id")
-                if (operationId.isBlank()) continue
-                val operation = pending.firstOrNull { it.operationId == operationId } ?: continue
-                when (result.optString("status")) {
-                    "accepted", "already_applied" -> {
-                        database.acknowledgeSyncOperation(
-                            operationId,
-                            operation.entityType,
-                            operation.localId,
-                            result.optInt("version", operation.expectedVersion + 1)
-                        )
-                        handled.add(operationId)
-                    }
-                    "conflict", "rejected" -> {
-                        database.markSyncOperationConflict(
-                            operationId,
-                            result.optString("error").ifBlank { "Server rejected this sync operation" }
-                        )
-                        handled.add(operationId)
-                    }
-                }
-            }
-            if (handled.size < pending.size || pending.size >= 50) Result.retry() else Result.success()
+            if (database.getPendingSyncCount() > 0) Result.retry() else Result.success()
         } catch (error: V25AuthClient.V25ApiException) {
             if (error.statusCode == 401 || error.statusCode == 403) {
                 V25SessionStore(applicationContext).clear()
