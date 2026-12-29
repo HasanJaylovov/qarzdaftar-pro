@@ -30,7 +30,7 @@ async def _find_user_by_phone(db: AsyncSession, phone: str) -> User | None:
     digits = _phone_digits(phone)
     return await db.scalar(
         select(User).where(
-            func.regexp_replace(User.phone, r"\\D", "", "g") == digits
+            func.regexp_replace(User.phone, r"\D", "", "g") == digits
         ).limit(1)
     )
 
