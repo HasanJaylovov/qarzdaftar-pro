@@ -13,12 +13,28 @@ from app.models import (
 
 
 async def _resolve_domain_id(db: AsyncSession, store_id: UUID, device_id: UUID, entity_type: str, local_id: str):
-    return await db.scalar(select(SyncEntityIdentity.domain_entity_id).where(
+    # First resolve the device-scoped alias. A synced record pulled from another
+    # phone keeps its original sync_key, so the receiving phone may legitimately
+    # submit that same local_id without having created a new server-side alias yet.
+    exact = await db.scalar(select(SyncEntityIdentity.domain_entity_id).where(
         SyncEntityIdentity.store_id == store_id,
         SyncEntityIdentity.device_id == device_id,
         SyncEntityIdentity.entity_type == entity_type,
         SyncEntityIdentity.local_id == local_id,
     ))
+    if exact:
+        return exact
+
+    # Cross-device fallback is safe only when this store/entity/local_id maps to
+    # exactly one domain row. Numeric legacy IDs can collide between devices;
+    # in that case refuse to guess and preserve device isolation.
+    aliases = await db.scalars(select(SyncEntityIdentity.domain_entity_id).where(
+        SyncEntityIdentity.store_id == store_id,
+        SyncEntityIdentity.entity_type == entity_type,
+        SyncEntityIdentity.local_id == local_id,
+    ).distinct())
+    domain_ids = set(aliases.all())
+    return next(iter(domain_ids)) if len(domain_ids) == 1 else None
 
 
 async def _save_identity(db: AsyncSession, store_id: UUID, device_id: UUID, entity_type: str, local_id: str, domain_entity_id: str):
