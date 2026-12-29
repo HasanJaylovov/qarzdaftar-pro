@@ -1580,6 +1580,8 @@ class MainActivity : AppCompatActivity() {
                 db.applyOnlineRecords(records)
                 withContext(Dispatchers.Main) {
                     renderMainWorkspace()
+                    onlineSyncHandler.removeCallbacks(onlineSyncPoll)
+                    onlineSyncHandler.postDelayed(onlineSyncPoll, 8000L)
                     scheduleMidnightAutoExcelSaveWithSignal()
                     checkDueDatesAndSendAutoSmsForClientsAndSuppliers()
                     Toast.makeText(this@MainActivity, "Online ma'lumotlar yuklandi va saqlandi", Toast.LENGTH_LONG).show()
