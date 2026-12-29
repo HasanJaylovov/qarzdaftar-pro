@@ -56,12 +56,12 @@ class V25AuthClient(
             .put("store_name", storeName.trim())
             .put("password", password)
 
-        return parseSession(request("/auth/register", body, expectedCode = 201))
+        return parseSession(request("/api/v1/auth/register", body, expectedCode = 201))
     }
 
     fun refresh(refreshToken: String): Session {
         require(refreshToken.isNotBlank()) { "Refresh token is missing." }
-        return parseSession(request("/auth/refresh", JSONObject().put("refresh_token", refreshToken)))
+        return parseSession(request("/api/v1/auth/refresh", JSONObject().put("refresh_token", refreshToken)))
     }
 
     fun login(phone: String, password: String, storeId: String? = null): LoginResult {
@@ -73,7 +73,7 @@ class V25AuthClient(
             .put("password", password)
         if (!storeId.isNullOrBlank()) body.put("store_id", storeId)
 
-        val response = request("/auth/login", body)
+        val response = request("/api/v1/auth/login", body)
         return if (response.trimStart().startsWith("[")) {
             val array = JSONArray(response)
             val stores = (0 until array.length()).map { index ->
