@@ -10,7 +10,7 @@ class V25SyncClient(
 ) {
     fun registerDevice(token: String, deviceId: String, deviceName: String) {
         request(
-            "/sync/devices",
+            "/api/v1/sync/devices",
             token,
             JSONObject()
                 .put("device_id", deviceId)
@@ -33,7 +33,7 @@ class V25SyncClient(
             )
         }
         val response = request(
-            "/sync/push",
+            "/api/v1/sync/push",
             token,
             JSONObject().put("device_id", deviceId).put("operations", batch)
         )
