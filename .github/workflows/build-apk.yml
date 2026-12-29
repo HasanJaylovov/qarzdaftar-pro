@@ -23,6 +23,9 @@ jobs:
         with:
           gradle-version: '8.5'
 
+      - name: Validate legacy backend Python syntax
+        run: python -m py_compile server.py
+
       - name: Build Debug APK
         run: gradle assembleDebug
 
