@@ -345,9 +345,27 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val name = c.getString(1) ?: ""
         val phone = c.getString(2) ?: ""
         val supplier = c.getInt(9) == 1
-        val cc = db.rawQuery("SELECT id, sync_key FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(name, if (supplier) "1" else "0"))
-        val clientId = if (cc.moveToFirst()) cc.getString(1) ?: ensureSyncKey(db, "clients", cc.getLong(0)) else ""
+        val supplierFlag = if (supplier) "1" else "0"
+        // Match the linked customer robustly: whitespace/case differences in a
+        // customer's display name must not silently drop the transaction from outbox.
+        val cc = db.rawQuery(
+            "SELECT id, sync_key FROM clients WHERE is_supplier = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) ORDER BY id DESC LIMIT 1",
+            arrayOf(supplierFlag, name)
+        )
+        var clientId = if (cc.moveToFirst()) {
+            cc.getString(1) ?: ensureSyncKey(db, "clients", cc.getLong(0))
+        } else ""
         cc.close()
+        if (clientId.isBlank() && phone.isNotBlank()) {
+            val byPhone = db.rawQuery(
+                "SELECT id, sync_key FROM clients WHERE is_supplier = ? AND TRIM(phone) = TRIM(?) ORDER BY id DESC LIMIT 1",
+                arrayOf(supplierFlag, phone)
+            )
+            if (byPhone.moveToFirst()) {
+                clientId = byPhone.getString(1) ?: ensureSyncKey(db, "clients", byPhone.getLong(0))
+            }
+            byPhone.close()
+        }
         if (clientId.isBlank()) { c.close(); return }
         val transactionSyncKey = c.getString(10) ?: run {
             val txCursor = db.rawQuery("SELECT id FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
@@ -941,6 +959,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
 
         }
+        // Kick once the outer SQLite transaction has committed. Kicking only
+        // from enqueueSyncOperation can race the worker against an uncommitted row.
+        if (V25SessionStore(ctx).load() != null) V25SyncScheduler.kick(ctx)
         onDataChangedCallback?.invoke()
     
 }
@@ -6408,7 +6429,7 @@ $sheetsXml  </sheets>
                 val due = etDue.text.toString().trim()
                 val nt = etNote.text.toString().trim().ifEmpty { if (isChiqim) "Qo'shimcha qarz" else "Qarz to'lovi" }
                 if (amt > 0) {
-                    db.addOrUpdatePersonTx(client.name, client.phone, amt, chosenCurrency, defaultKind, due, nt, isSupplier)
+                    db.addOrUpdatePersonTx(client.name, client.phone, amt, chosenCurrency, defaultKind, nt, due, isSupplier)
                     triggerBackgroundSmsAndVoiceCall(client.name, client.phone, amt, defaultKind, nt, due, isSupplier, chosenCurrency)
                     Toast.makeText(this@MainActivity, "✅ Saqlandi va $chosenCurrency qoldig'i bilan SMS yuborildi!", Toast.LENGTH_SHORT).show()
                     sheet.dismiss()
