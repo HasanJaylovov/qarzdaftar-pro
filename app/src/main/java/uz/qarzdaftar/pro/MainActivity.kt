@@ -677,6 +677,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                             val exists = db.rawQuery("SELECT 1 FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
                             val alreadyExists = exists.moveToFirst()
                             exists.close()
+                            if (alreadyExists) {
+                                db.execSQL("UPDATE transactions SET sync_key = ? WHERE tx_id = ?", arrayOf(remoteId, txId))
+                            }
                             if (!alreadyExists) {
                                 val clientRemoteId = payload.optString("client_local_id")
                                 val clientMap = db.rawQuery(
