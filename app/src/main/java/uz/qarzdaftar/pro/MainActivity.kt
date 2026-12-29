@@ -107,7 +107,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 5) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 6) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -201,7 +201,41 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 salary_type TEXT
             )
         """.trimIndent())
+
+        ensureColumn(db, "clients", "sync_key", "TEXT")
+        ensureColumn(db, "clients", "updated_at", "TEXT")
+        ensureColumn(db, "clients", "opening_bal_usd", "REAL DEFAULT 0")
+        ensureColumn(db, "clients", "opening_bal_uzs", "INTEGER DEFAULT 0")
+        ensureColumn(db, "transactions", "sync_key", "TEXT")
+        ensureColumn(db, "transactions", "updated_at", "TEXT")
+        ensureColumn(db, "products", "sync_key", "TEXT")
+        ensureColumn(db, "products", "updated_at", "TEXT")
+        ensureColumn(db, "employees", "sync_key", "TEXT")
+        ensureColumn(db, "employees", "updated_at", "TEXT")
+        val stamp = nowStamp()
+        for (table in listOf("clients", "transactions", "products", "employees")) {
+            db.execSQL("UPDATE $table SET sync_key = lower(hex(randomblob(16))) WHERE sync_key IS NULL OR sync_key = ''")
+            db.execSQL("UPDATE $table SET updated_at = ? WHERE updated_at IS NULL OR updated_at = ''", arrayOf(stamp))
+        }
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_sync_key ON clients(sync_key)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_sync_key ON transactions(sync_key)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_sync_key ON products(sync_key)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_employees_sync_key ON employees(sync_key)")
+        db.execSQL("""UPDATE clients SET
+            opening_bal_usd = bal_usd - COALESCE((SELECT SUM(CASE WHEN t.kind='Chiqim' THEN -t.amount ELSE t.amount END)
+                FROM transactions t WHERE t.person_name=clients.name AND t.is_supplier=clients.is_supplier
+                AND t.currency='USD' AND t.status NOT LIKE 'O''chirildi%'),0),
+            opening_bal_uzs = bal_uzs - COALESCE((SELECT SUM(CASE WHEN t.kind='Chiqim' THEN -t.amount ELSE t.amount END)
+                FROM transactions t WHERE t.person_name=clients.name AND t.is_supplier=clients.is_supplier
+                AND t.currency='UZS' AND t.status NOT LIKE 'O''chirildi%'),0)
+            WHERE opening_bal_usd=0 AND opening_bal_uzs=0""")
     }
+
+    private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, type: String) {
+        try { db.execSQL("ALTER TABLE $table ADD COLUMN $column $type") } catch (_: Exception) {}
+    }
+
+    private fun nowStamp(): String = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         createTables(db)
