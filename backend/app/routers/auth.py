@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,11 +33,12 @@ def _phone_digits(value: str) -> str:
 async def _find_user_by_phone(db: AsyncSession, phone: str) -> User | None:
     """Match legacy phone formatting variants without creating a second account."""
     digits = _phone_digits(phone)
-    return await db.scalar(
-        select(User).where(
-            func.regexp_replace(User.phone, r"\D", "", "g") == digits
-        ).limit(1)
-    )
+    stored_digits = func.regexp_replace(User.phone, r"\D", "", "g")
+    phone_match = stored_digits == digits
+    if digits.startswith("998") and len(digits) == 12:
+        # V11/V25 accounts may have been saved as a local 9-digit number.
+        phone_match = or_(phone_match, stored_digits == digits[3:])
+    return await db.scalar(select(User).where(phone_match).limit(1))
 
 
 def _auth_response(user: User, membership: Membership) -> AuthResponse:
