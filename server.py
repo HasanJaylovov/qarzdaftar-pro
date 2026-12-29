@@ -100,6 +100,21 @@ def _v11_phone(value):
     return "".join(ch for ch in str(value or "") if ch.isdigit())
 
 
+def _v11_password_hash(password, salt=None):
+    salt_bytes = bytes.fromhex(salt) if salt else os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes, 240000)
+    return salt_bytes.hex() + ":" + digest.hex()
+
+
+def _v11_password_matches(password, encoded):
+    try:
+        salt, expected = encoded.split(":", 1)
+        actual = _v11_password_hash(password, salt).split(":", 1)[1]
+        return __import__("hmac").compare_digest(actual, expected)
+    except Exception:
+        return False
+
+
 def _v11_init():
     conn = sqlite3.connect("qarzdaftar.db")
     conn.execute("""CREATE TABLE IF NOT EXISTS v11_accounts (
@@ -130,14 +145,13 @@ def v11_login():
     currency = str(data.get("currency") or "UZS")[:8]
     if len(phone) < 9 or not password:
         return jsonify({"error": "Telefon va parol noto'g'ri"}), 400
-    password_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
-    store_id = "QF-" + hashlib.sha256(phone.encode("utf-8")).hexdigest()[:12].upper()
+    store_id = str(data.get("store_id") or ("QF-" + hashlib.sha256(phone.encode("utf-8")).hexdigest()[:12].upper())).strip().upper()[:80]
     conn = sqlite3.connect("qarzdaftar.db")
     conn.row_factory = sqlite3.Row
     row = conn.execute("SELECT * FROM v11_accounts WHERE phone = ?", (phone,)).fetchone()
     created = row is None
     if row:
-        if row["password_hash"] != password_hash:
+        if not _v11_password_matches(password, row["password_hash"):
             conn.close()
             return jsonify({"error": "Telefon raqam yoki parol noto'g'ri"}), 401
         store_id = row["store_id"]
@@ -147,7 +161,7 @@ def v11_login():
         currency = row["currency"]
     else:
         conn.execute("INSERT INTO v11_accounts(phone,password_hash,store_id,store_name,store_address,store_category,currency,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                     (phone,password_hash,store_id,name,address,category,currency,datetime.now().isoformat()))
+                     (phone,_v11_password_hash(password),store_id,name,address,category,currency,datetime.now().isoformat()))
     conn.execute("INSERT OR IGNORE INTO stores(store_id,store_name,phone,is_active,expires_at) VALUES(?,?,?,0,'2000-01-01')", (store_id,name,phone))
     conn.commit()
     conn.close()
@@ -163,11 +177,10 @@ def v11_sync():
     incoming = data.get("records") or []
     if not store_id or not phone or not password or not isinstance(incoming, list):
         return jsonify({"error":"Sync so'rovi noto'g'ri"}), 400
-    password_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
     conn = sqlite3.connect("qarzdaftar.db")
     conn.row_factory = sqlite3.Row
     account = conn.execute("SELECT store_id,password_hash FROM v11_accounts WHERE phone=?", (phone,)).fetchone()
-    if not account or account["store_id"] != store_id or account["password_hash"] != password_hash:
+    if not account or account["store_id"] != store_id or not _v11_password_matches(password, account["password_hash"]):
         conn.close()
         return jsonify({"error":"Hisob tasdiqlanmadi"}), 401
     now = datetime.now().isoformat()
