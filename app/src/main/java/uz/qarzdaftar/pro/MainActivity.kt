@@ -5395,7 +5395,6 @@ class MainActivity : AppCompatActivity() {
 
         // Rasmdagi 7-ekran menyulari: Hisob ma'lumotlari, Xavfsizlik, Bildirishnomalar, Dastur haqida, Sozlamalar
         val menuItems = listOf(
-            "🏪   Onlayn kassalarni boshqarish" to { openOnlineCashRegisters() },
             "📨   Asosiy SMS telefonini ulash" to { openSmsGatewaySetup() },
             "🪪   Hisob ma'lumotlari" to { openBusinessInfoDialog() },
             "🛡️   Xavfsizlik (6-xonali PIN, Face ID, Avto-Lock)" to { showPinAndBiometricSettingsDialog() },
