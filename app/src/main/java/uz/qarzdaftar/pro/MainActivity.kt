@@ -122,7 +122,7 @@ data class ChatMsg(
     val time: String
 )
 
-class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 6) {
+class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_master_permanent.db", null, 7) {
     var onDataChangedCallback: (() -> Unit)? = null
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -218,6 +218,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         """.trimIndent())
 
         // V25 sync metadata is additive: existing V24 business tables and IDs remain untouched.
+        ensureSyncColumns(db)
+
         db.execSQL("""
             CREATE TABLE IF NOT EXISTS sync_outbox (
                 operation_id TEXT PRIMARY KEY,
@@ -319,7 +321,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     }
 
     private fun enqueueClientSync(db: SQLiteDatabase, clientId: Long) {
-        val c = db.rawQuery("SELECT name, phone, address, folder, due_date, is_supplier FROM clients WHERE id = ?", arrayOf(clientId.toString()))
+        val c = db.rawQuery("SELECT name, phone, address, folder, due_date, is_supplier, sync_key, bal_usd, bal_uzs, opening_bal_usd, opening_bal_uzs FROM clients WHERE id = ?", arrayOf(clientId.toString()))
         if (!c.moveToFirst()) { c.close(); return }
         val payload = JSONObject()
             .put("name", c.getString(0) ?: "")
@@ -328,23 +330,33 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("folder", c.getString(3) ?: "Barchasi")
             .put("due_date", c.getString(4) ?: "")
             .put("is_supplier", c.getInt(5) == 1)
-            .put("opening_balances", JSONObject())
+            .put("opening_balances", JSONObject()
+                .put("USD", c.getDouble(9))
+                .put("UZS", c.getLong(10)))
+        val syncKey = c.getString(6) ?: ensureSyncKey(db, "clients", clientId)
         c.close()
-        enqueueSyncOperation(db, "client", clientId.toString(), payload)
+        enqueueSyncOperation(db, "client", syncKey, payload)
     }
 
     private fun enqueueTransactionSync(db: SQLiteDatabase, txId: String) {
-        val c = db.rawQuery("SELECT kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
+        val c = db.rawQuery("SELECT kind, person_name, person_phone, amount, currency, date, due_date, note, status, is_supplier, sync_key FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
         if (!c.moveToFirst()) { c.close(); return }
         val kind = c.getString(0) ?: "Chiqim"
         val name = c.getString(1) ?: ""
         val phone = c.getString(2) ?: ""
         val supplier = c.getInt(9) == 1
-        val cc = db.rawQuery("SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(name, if (supplier) "1" else "0"))
-        val clientId = if (cc.moveToFirst()) cc.getLong(0).toString() else ""
+        val cc = db.rawQuery("SELECT id, sync_key FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id DESC LIMIT 1", arrayOf(name, if (supplier) "1" else "0"))
+        val clientId = if (cc.moveToFirst()) cc.getString(1) ?: ensureSyncKey(db, "clients", cc.getLong(0)) else ""
         cc.close()
         if (clientId.isBlank()) { c.close(); return }
+        val transactionSyncKey = c.getString(10) ?: run {
+            val txCursor = db.rawQuery("SELECT id FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
+            val rowId = if (txCursor.moveToFirst()) txCursor.getLong(0) else 0L
+            txCursor.close()
+            if (rowId > 0L) ensureSyncKey(db, "transactions", rowId) else txId
+        }
         val payload = JSONObject()
+            .put("tx_id", txId)
             .put("client_local_id", clientId)
             .put("kind", if (kind == "Chiqim") "debt" else "payment")
             .put("amount", c.getLong(3))
@@ -358,7 +370,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             .put("is_supplier", supplier)
             .put("sms_enabled", ctx.getSharedPreferences("QarzFyMasterPermanentPrefs", Context.MODE_PRIVATE).getBoolean("sms_enabled_$name", true))
         c.close()
-        enqueueSyncOperation(db, "transaction", txId, payload)
+        enqueueSyncOperation(db, "transaction", transactionSyncKey, payload)
     }
 
     fun getPendingSyncOperations(limit: Int = 50): List<SyncOutboxOperation> {
@@ -427,7 +439,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val mapping = ContentValues().apply {
                 put("entity_type", entityType)
                 put("entity_local_id", localId)
-                putNull("server_entity_id")
+                put("server_entity_id", localId)
                 put("server_version", serverVersion)
                 put("updated_at", nowStr())
             }
@@ -449,6 +461,316 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             put("updated_at", nowStr())
         }
         writableDatabase.insertWithOnConflict("sync_metadata", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun ensureSyncColumns(db: SQLiteDatabase) {
+        val additions = listOf(
+            "ALTER TABLE clients ADD COLUMN opening_bal_usd REAL DEFAULT 0",
+            "ALTER TABLE clients ADD COLUMN opening_bal_uzs INTEGER DEFAULT 0",
+            "ALTER TABLE clients ADD COLUMN sync_key TEXT",
+            "ALTER TABLE transactions ADD COLUMN sync_key TEXT",
+            "ALTER TABLE products ADD COLUMN sync_key TEXT",
+            "ALTER TABLE employees ADD COLUMN sync_key TEXT"
+        )
+        additions.forEach { sql -> try { db.execSQL(sql) } catch (_: Exception) {} }
+        listOf("clients", "transactions", "products", "employees").forEach { table ->
+            val cursor = db.rawQuery("SELECT id, sync_key FROM $table", null)
+            val missing = mutableListOf<Long>()
+            while (cursor.moveToNext()) {
+                if (cursor.isNull(1) || cursor.getString(1).isBlank()) missing.add(cursor.getLong(0))
+            }
+            cursor.close()
+            missing.forEach { rowId ->
+                val values = ContentValues().apply { put("sync_key", UUID.randomUUID().toString()) }
+                db.update(table, values, "id = ?", arrayOf(rowId.toString()))
+            }
+        }
+    }
+
+    private fun ensureSyncKey(db: SQLiteDatabase, table: String, rowId: Long): String {
+        val cursor = db.rawQuery("SELECT sync_key FROM $table WHERE id = ? LIMIT 1", arrayOf(rowId.toString()))
+        val existing = if (cursor.moveToFirst()) cursor.getString(0) else null
+        cursor.close()
+        if (!existing.isNullOrBlank()) return existing
+        val created = UUID.randomUUID().toString()
+        db.update(table, ContentValues().apply { put("sync_key", created) }, "id = ?", arrayOf(rowId.toString()))
+        return created
+    }
+
+    private fun hasSyncMapping(db: SQLiteDatabase, entityType: String, localId: String): Boolean {
+        val cursor = db.rawQuery(
+            "SELECT 1 FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ? LIMIT 1",
+            arrayOf(entityType, localId)
+        )
+        val found = cursor.moveToFirst()
+        cursor.close()
+        return found
+    }
+
+    private fun savePulledMapping(db: SQLiteDatabase, entityType: String, remoteId: String, localId: String, version: Int) {
+        val values = ContentValues().apply {
+            put("entity_type", entityType)
+            put("entity_local_id", remoteId)
+            put("server_entity_id", localId)
+            put("server_version", version)
+            put("updated_at", nowStr())
+        }
+        db.insertWithOnConflict("sync_entity_map", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun seedExistingRecordsForSync() {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            ensureSyncColumns(db)
+            val clients = db.rawQuery("SELECT id, sync_key FROM clients", null)
+            val clientRows = mutableListOf<Pair<Long, String>>()
+            while (clients.moveToNext()) clientRows.add(Pair(clients.getLong(0), clients.getString(1)))
+            clients.close()
+            clientRows.forEach { (id, key) -> if (!hasSyncMapping(db, "client", key)) enqueueClientSync(db, id) }
+
+            val transactions = db.rawQuery("SELECT tx_id, sync_key FROM transactions", null)
+            val txRows = mutableListOf<Pair<String, String>>()
+            while (transactions.moveToNext()) txRows.add(Pair(transactions.getString(0) ?: "", transactions.getString(1) ?: ""))
+            transactions.close()
+            txRows.forEach { (txId, key) -> if (txId.isNotBlank() && !hasSyncMapping(db, "transaction", key)) enqueueTransactionSync(db, txId) }
+
+            val products = db.rawQuery("SELECT id, sync_key FROM products", null)
+            val productRows = mutableListOf<Pair<Long, String>>()
+            while (products.moveToNext()) productRows.add(Pair(products.getLong(0), products.getString(1) ?: ""))
+            products.close()
+            productRows.forEach { (id, key) ->
+                if (!hasSyncMapping(db, "product", key)) {
+                    val p = db.rawQuery("SELECT name, barcode, qty, unit, cost_price, sale_price, currency, supplier FROM products WHERE id = ?", arrayOf(id.toString()))
+                    if (p.moveToFirst()) {
+                        enqueueSyncOperation(db, "product", key, JSONObject()
+                            .put("name", p.getString(0) ?: "")
+                            .put("barcode", p.getString(1) ?: "")
+                            .put("quantity", p.getDouble(2))
+                            .put("unit", p.getString(3) ?: "dona")
+                            .put("cost_price", p.getLong(4))
+                            .put("sale_price", p.getLong(5))
+                            .put("currency", p.getString(6) ?: "UZS")
+                            .put("supplier", p.getString(7) ?: ""))
+                    }
+                    p.close()
+                }
+            }
+
+            val employees = db.rawQuery("SELECT id, sync_key FROM employees", null)
+            val employeeRows = mutableListOf<Pair<Long, String>>()
+            while (employees.moveToNext()) employeeRows.add(Pair(employees.getLong(0), employees.getString(1) ?: ""))
+            employees.close()
+            employeeRows.forEach { (id, key) ->
+                if (!hasSyncMapping(db, "employee", key)) {
+                    val e = db.rawQuery("SELECT name, phone, role, salary_type FROM employees WHERE id = ?", arrayOf(id.toString()))
+                    if (e.moveToFirst()) {
+                        enqueueSyncOperation(db, "employee", key, JSONObject()
+                            .put("legacy_id", key)
+                            .put("name", e.getString(0) ?: "")
+                            .put("phone", e.getString(1) ?: "")
+                            .put("role", e.getString(2) ?: "Sotuvchi")
+                            .put("salary_type", e.getString(3) ?: ""))
+                    }
+                    e.close()
+                }
+            }
+        }
+        V25SyncScheduler.kick(ctx)
+    }
+
+    fun applyPulledChanges(changes: JSONArray, nextCursor: String) {
+        val db = writableDatabase
+        inDatabaseTransaction(db) {
+            ensureSyncColumns(db)
+            for (index in 0 until changes.length()) {
+                val change = changes.optJSONObject(index) ?: continue
+                val type = change.optString("entity_type")
+                val remoteId = change.optString("local_id")
+                if (remoteId.isBlank()) continue
+                val version = change.optInt("version", 0)
+                val deleted = change.optBoolean("is_deleted", false)
+                val payload = change.optJSONObject("payload") ?: JSONObject()
+                val mapCursor = db.rawQuery(
+                    "SELECT server_entity_id FROM sync_entity_map WHERE entity_type = ? AND entity_local_id = ? LIMIT 1",
+                    arrayOf(type, remoteId)
+                )
+                val mappedLocalId = if (mapCursor.moveToFirst()) mapCursor.getString(0) else null
+                mapCursor.close()
+
+                when (type) {
+                    "client" -> {
+                        val supplier = if (payload.optBoolean("is_supplier", false)) 1 else 0
+                        var localId = mappedLocalId?.toLongOrNull()
+                        if (localId == null) {
+                            val match = db.rawQuery(
+                                "SELECT id FROM clients WHERE name = ? AND is_supplier = ? ORDER BY id LIMIT 1",
+                                arrayOf(payload.optString("name"), supplier.toString())
+                            )
+                            if (match.moveToFirst()) localId = match.getLong(0)
+                            match.close()
+                        }
+                        if (deleted) {
+                            if (localId != null) {
+                                val count = android.database.DatabaseUtils.longForQuery(
+                                    db, "SELECT COUNT(*) FROM transactions WHERE person_name = (SELECT name FROM clients WHERE id = ?)",
+                                    arrayOf(localId.toString())
+                                )
+                                if (count == 0L) db.delete("clients", "id = ?", arrayOf(localId.toString()))
+                            }
+                            db.delete("sync_entity_map", "entity_type = ? AND entity_local_id = ?", arrayOf(type, remoteId))
+                        } else {
+                            val opening = payload.optJSONObject("opening_balances") ?: JSONObject()
+                            val openingUsd = opening.optDouble("USD", 0.0)
+                            val openingUzs = opening.optDouble("UZS", 0.0).toLong()
+                            if (localId == null) {
+                                val values = ContentValues().apply {
+                                    put("name", payload.optString("name"))
+                                    put("phone", payload.optString("phone"))
+                                    put("address", payload.optString("address"))
+                                    put("folder", payload.optString("folder", "Barchasi"))
+                                    put("due_date", payload.optString("due_date"))
+                                    put("created_at", nowStr())
+                                    put("is_supplier", supplier)
+                                    put("opening_bal_usd", openingUsd)
+                                    put("opening_bal_uzs", openingUzs)
+                                    put("bal_usd", openingUsd)
+                                    put("bal_uzs", openingUzs)
+                                    put("sync_key", remoteId)
+                                }
+                                localId = db.insertOrThrow("clients", null, values)
+                            } else {
+                                val values = ContentValues().apply {
+                                    put("name", payload.optString("name"))
+                                    put("phone", payload.optString("phone"))
+                                    put("address", payload.optString("address"))
+                                    put("folder", payload.optString("folder", "Barchasi"))
+                                    put("due_date", payload.optString("due_date"))
+                                    put("is_supplier", supplier)
+                                    put("opening_bal_usd", openingUsd)
+                                    put("opening_bal_uzs", openingUzs)
+                                    put("sync_key", remoteId)
+                                }
+                                db.update("clients", values, "id = ?", arrayOf(localId.toString()))
+                            }
+                            savePulledMapping(db, type, remoteId, localId.toString(), version)
+                        }
+                    }
+                    "transaction" -> {
+                        if (!deleted) {
+                            val txId = payload.optString("tx_id").ifBlank { remoteId }
+                            val exists = db.rawQuery("SELECT 1 FROM transactions WHERE tx_id = ? LIMIT 1", arrayOf(txId))
+                            val alreadyExists = exists.moveToFirst()
+                            exists.close()
+                            if (!alreadyExists) {
+                                val clientRemoteId = payload.optString("client_local_id")
+                                val clientMap = db.rawQuery(
+                                    "SELECT server_entity_id FROM sync_entity_map WHERE entity_type = 'client' AND entity_local_id = ? LIMIT 1",
+                                    arrayOf(clientRemoteId)
+                                )
+                                val clientLocalId = if (clientMap.moveToFirst()) clientMap.getString(0) else null
+                                clientMap.close()
+                                val client = clientLocalId?.toLongOrNull()
+                                if (client != null) {
+                                    val person = db.rawQuery("SELECT name, phone, is_supplier FROM clients WHERE id = ?", arrayOf(client.toString()))
+                                    if (person.moveToFirst()) {
+                                        val kind = if (payload.optString("kind") == "payment") "Kirim" else "Chiqim"
+                                        val cv = ContentValues().apply {
+                                            put("tx_id", txId)
+                                            put("kind", kind)
+                                            put("person_name", person.getString(0) ?: payload.optString("person_name"))
+                                            put("person_phone", person.getString(1) ?: payload.optString("person_phone"))
+                                            put("amount", payload.optDouble("amount", 0.0).toLong())
+                                            put("currency", payload.optString("currency", "UZS"))
+                                            put("date", payload.optString("date", nowStr()))
+                                            put("due_date", payload.optString("due_date"))
+                                            put("note", payload.optString("note"))
+                                            put("status", payload.optString("status", "Faol"))
+                                            put("is_supplier", person.getInt(2))
+                                            put("sync_key", remoteId)
+                                        }
+                                        db.insert("transactions", null, cv)
+                                    }
+                                    person.close()
+                                }
+                            }
+                            savePulledMapping(db, type, remoteId, txId, version)
+                        }
+                    }
+                    "product" -> {
+                        val localId = mappedLocalId?.toLongOrNull()
+                        if (deleted) {
+                            if (localId != null) db.delete("products", "id = ?", arrayOf(localId.toString()))
+                            db.delete("sync_entity_map", "entity_type = ? AND entity_local_id = ?", arrayOf(type, remoteId))
+                        } else {
+                            var targetId = localId
+                            if (targetId == null) {
+                                val barcode = payload.optString("barcode")
+                                val match = if (barcode.isNotBlank()) db.rawQuery("SELECT id FROM products WHERE barcode = ? LIMIT 1", arrayOf(barcode))
+                                    else db.rawQuery("SELECT id FROM products WHERE name = ? LIMIT 1", arrayOf(payload.optString("name")))
+                                if (match.moveToFirst()) targetId = match.getLong(0)
+                                match.close()
+                            }
+                            val values = ContentValues().apply {
+                                put("name", payload.optString("name"))
+                                put("barcode", payload.optString("barcode"))
+                                put("qty", payload.optDouble("quantity", 0.0).toInt())
+                                put("unit", payload.optString("unit", "dona"))
+                                put("cost_price", payload.optDouble("cost_price", 0.0).toLong())
+                                put("sale_price", payload.optDouble("sale_price", 0.0).toLong())
+                                put("currency", payload.optString("currency", "UZS"))
+                                put("supplier", payload.optString("supplier"))
+                                put("sync_key", remoteId)
+                            }
+                            if (targetId == null) targetId = db.insertOrThrow("products", null, values)
+                            else db.update("products", values, "id = ?", arrayOf(targetId.toString()))
+                            savePulledMapping(db, type, remoteId, targetId.toString(), version)
+                        }
+                    }
+                    "employee" -> {
+                        val localId = mappedLocalId?.toLongOrNull()
+                        if (deleted) {
+                            if (localId != null) db.delete("employees", "id = ?", arrayOf(localId.toString()))
+                            db.delete("sync_entity_map", "entity_type = ? AND entity_local_id = ?", arrayOf(type, remoteId))
+                        } else {
+                            var targetId = localId
+                            if (targetId == null) {
+                                val match = db.rawQuery(
+                                    "SELECT id FROM employees WHERE (phone = ? AND phone <> '') OR name = ? LIMIT 1",
+                                    arrayOf(payload.optString("phone"), payload.optString("name"))
+                                )
+                                if (match.moveToFirst()) targetId = match.getLong(0)
+                                match.close()
+                            }
+                            val values = ContentValues().apply {
+                                put("name", payload.optString("name"))
+                                put("phone", payload.optString("phone"))
+                                put("role", payload.optString("role", "Sotuvchi"))
+                                put("salary_type", payload.optString("salary_type"))
+                                put("sync_key", remoteId)
+                            }
+                            if (targetId == null) targetId = db.insertOrThrow("employees", null, values)
+                            else db.update("employees", values, "id = ?", arrayOf(targetId.toString()))
+                            savePulledMapping(db, type, remoteId, targetId.toString(), version)
+                        }
+                    }
+                }
+            }
+
+            db.execSQL("""
+                UPDATE clients SET
+                    bal_usd = COALESCE(opening_bal_usd, 0) + COALESCE((
+                        SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
+                        FROM transactions t WHERE t.person_name = clients.name AND t.is_supplier = clients.is_supplier
+                        AND t.currency = 'USD' AND t.status NOT LIKE 'O''chirildi%'
+                    ), 0),
+                    bal_uzs = COALESCE(opening_bal_uzs, 0) + COALESCE((
+                        SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
+                        FROM transactions t WHERE t.person_name = clients.name AND t.is_supplier = clients.is_supplier
+                        AND t.currency = 'UZS' AND t.status NOT LIKE 'O''chirildi%'
+                    ), 0)
+            """.trimIndent())
+            saveSyncCursor(nextCursor)
+        }
     }
 
     fun saveAccount(phone: String, pass: String, sId: String, sName: String, sAddr: String, sCat: String, cur: String, exp: Long) {
@@ -938,7 +1260,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             arrayOf<Any>(name.trim(), barcode.trim(), qty, unit, cost, sale, currency, supplier)
         )
         val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
-        enqueueSyncOperation(db, "product", id.toString(), JSONObject()
+        val syncKey = ensureSyncKey(db, "products", id)
+        enqueueSyncOperation(db, "product", syncKey, JSONObject()
             .put("name", name.trim()).put("barcode", barcode.trim()).put("quantity", qty)
             .put("unit", unit).put("cost_price", cost).put("sale_price", sale)
             .put("currency", currency).put("supplier", supplier))
@@ -998,8 +1321,9 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         inDatabaseTransaction(db) {
         db.execSQL("INSERT INTO employees (name, phone, role, salary_type) VALUES (?, ?, 'Sotuvchi', ?)", arrayOf<Any>(name.trim(), phone.trim(), salaryType))
         val id = android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
-        enqueueSyncOperation(db, "employee", id.toString(), JSONObject()
-            .put("legacy_id", id.toString()).put("name", name.trim()).put("phone", phone.trim())
+        val syncKey = ensureSyncKey(db, "employees", id)
+        enqueueSyncOperation(db, "employee", syncKey, JSONObject()
+            .put("legacy_id", syncKey).put("name", name.trim()).put("phone", phone.trim())
             .put("role", "Sotuvchi").put("salary_type", salaryType))
 
         }
