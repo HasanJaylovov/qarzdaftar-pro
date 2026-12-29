@@ -91,8 +91,6 @@ def api_status(store_id):
         "bot_url": f"https://t.me/{BOT_USERNAME}?start={sid}"
     })
 
-@app.route("/admin", methods=["GET"])
-
 # QarzFy V11 online multi-device storage (kassa/POS intentionally excluded)
 import hashlib
 import json
