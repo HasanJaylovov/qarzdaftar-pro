@@ -447,16 +447,17 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         }
     }
 
-    fun getSyncCursor(): String {
-        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = 'pull_cursor' LIMIT 1", null)
+    fun getSyncCursor(storeId: String): String {
+        val key = "pull_cursor_$storeId"
+        val c = readableDatabase.rawQuery("SELECT value FROM sync_metadata WHERE key = ? LIMIT 1", arrayOf(key))
         val value = if (c.moveToFirst()) c.getString(0) else ""
         c.close()
         return value ?: ""
     }
 
-    fun saveSyncCursor(cursor: String) {
+    fun saveSyncCursor(cursor: String, storeId: String) {
         val values = ContentValues().apply {
-            put("key", "pull_cursor")
+            put("key", "pull_cursor_$storeId")
             put("value", cursor)
             put("updated_at", nowStr())
         }
@@ -594,7 +595,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         V25SyncScheduler.kick(ctx)
     }
 
-    fun applyPulledChanges(changes: JSONArray, nextCursor: String) {
+    fun applyPulledChanges(changes: JSONArray, nextCursor: String, storeId: String) {
         val db = writableDatabase
         inDatabaseTransaction(db) {
             ensureSyncColumns(db)
@@ -799,7 +800,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                         AND t.currency = 'UZS' AND t.status NOT LIKE 'O''chirildi%'
                     ), 0)
             """.trimIndent())
-            saveSyncCursor(nextCursor)
+            saveSyncCursor(nextCursor, storeId)
         }
     }
 
