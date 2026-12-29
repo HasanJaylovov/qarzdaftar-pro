@@ -117,7 +117,9 @@ def _v11_password_matches(password, encoded):
 
 
 def _v11_init():
-    conn = sqlite3.connect("qarzdaftar.db")
+    conn = sqlite3.connect("qarzdaftar.db", timeout=20)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("""CREATE TABLE IF NOT EXISTS v11_accounts (
         phone TEXT PRIMARY KEY, password_hash TEXT NOT NULL, store_id TEXT NOT NULL,
         store_name TEXT NOT NULL, store_address TEXT DEFAULT '', store_category TEXT DEFAULT 'Umumiy',
@@ -147,7 +149,8 @@ def v11_login():
     if len(phone) < 9 or not password:
         return jsonify({"error": "Telefon va parol noto'g'ri"}), 400
     store_id = str(data.get("store_id") or ("QF-" + hashlib.sha256(phone.encode("utf-8")).hexdigest()[:12].upper())).strip().upper()[:80]
-    conn = sqlite3.connect("qarzdaftar.db")
+    conn = sqlite3.connect("qarzdaftar.db", timeout=20)
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.row_factory = sqlite3.Row
     row = conn.execute("SELECT * FROM v11_accounts WHERE phone = ?", (phone,)).fetchone()
     created = row is None
