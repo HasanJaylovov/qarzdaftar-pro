@@ -162,7 +162,8 @@ def v11_login():
     else:
         conn.execute("INSERT INTO v11_accounts(phone,password_hash,store_id,store_name,store_address,store_category,currency,created_at) VALUES(?,?,?,?,?,?,?,?)",
                      (phone,_v11_password_hash(password),store_id,name,address,category,currency,datetime.now().isoformat()))
-    conn.execute("INSERT OR IGNORE INTO stores(store_id,store_name,phone,is_active,expires_at) VALUES(?,?,?,0,'2000-01-01')", (store_id,name,phone))
+    trial_expiry = (datetime.now() + timedelta(days=10)).strftime("%Y-%m-%d")
+    conn.execute("INSERT OR IGNORE INTO stores(store_id,store_name,phone,is_active,expires_at) VALUES(?,?,?,1,?)", (store_id,name,phone,trial_expiry))
     conn.commit()
     conn.close()
     return jsonify({"status":"ok","created":created,"store_id":store_id,"store_name":name,"store_address":address,"store_category":category,"currency":currency})
