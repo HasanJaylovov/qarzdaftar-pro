@@ -694,10 +694,9 @@ class MainActivity : AppCompatActivity() {
 
         db.onDataChangedCallback = {
             CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    savePermanentBackupToDownloadsQarzFy()
-                } catch (_: Exception) {}
+                try { savePermanentBackupToDownloadsQarzFy() } catch (_: Exception) {}
             }
+            if (isLoggedIn) triggerOnlineSync()
         }
 
         ttsEngine = TextToSpeech(this) { status ->
@@ -714,6 +713,7 @@ class MainActivity : AppCompatActivity() {
         if (!isLoggedIn || userPhone.isBlank()) {
             renderOnboardingAndLogin()
         } else {
+            triggerOnlineSync()
             checkServerSubscriptionAndRender()
             scheduleMidnightAutoExcelSaveWithSignal()
             checkDueDatesAndSendAutoSmsForClientsAndSuppliers()
@@ -723,6 +723,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (isLoggedIn && userPhone.isNotBlank()) {
+            triggerOnlineSync()
             checkServerSubscriptionAndRender()
         }
     }
@@ -1426,35 +1427,8 @@ class MainActivity : AppCompatActivity() {
             background = glossyPurpleGrad(36f)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 130).apply { topMargin = 8; bottomMargin = 20 }
             setOnClickListener {
-                val ph = etPhone.text.toString().trim()
-                val pw = etPass.text.toString().trim()
-                if (ph.length < 9 || pw.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "Telefon raqam va parolni kiriting!", Toast.LENGTH_LONG).show()
-                    return@setOnClickListener
-                }
-                val acc = db.findAccount(ph)
-                userPhone = ph
-                userPassword = pw
-                if (acc != null) {
-                    storeId = acc["store_id"] ?: ("QF-" + Math.abs(ph.hashCode() % 90000 + 10000))
-                    storeName = acc["store_name"] ?: etStore.text.toString().trim().ifEmpty { "Do'kon" }
-                    storeAddress = acc["store_address"] ?: etAddr.text.toString().trim()
-                    storeCategory = acc["store_category"] ?: "Qurilish mollari"
-                    val savedExp = acc["sub_expiry"]?.toLongOrNull() ?: 0L
-                    if (savedExp > subscriptionExpiryMillis) subscriptionExpiryMillis = savedExp
-                } else {
-                    storeName = etStore.text.toString().trim().ifEmpty { "Hasan Jaylovov" }
-                    storeAddress = etAddr.text.toString().trim().ifEmpty { "O'zbekiston" }
-                    storeId = "QF-" + Math.abs(ph.hashCode() % 90000 + 10000)
-                    if (subscriptionExpiryMillis <= 0L) {
-                        subscriptionExpiryMillis = System.currentTimeMillis() + (10L * 24L * 60L * 60L * 1000L)
-                    }
-                }
-                saveSessionSynchronously(true)
-                syncStoreWithAdminServer(userPhone, userPassword)
-                renderMainWorkspace()
-                scheduleMidnightAutoExcelSaveWithSignal()
-                checkDueDatesAndSendAutoSmsForClientsAndSuppliers()
+                performOnlineLogin(etPhone.text.toString().trim(), etPass.text.toString().trim(),
+                    etStore.text.toString().trim(), etAddr.text.toString().trim())
             }
         }
         formCard.addView(btnLoginExisting)
@@ -1477,27 +1451,12 @@ class MainActivity : AppCompatActivity() {
             background = glossyOrangeGrad(36f)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 130).apply { topMargin = 8 }
             setOnClickListener {
-                val ph = etPhone.text.toString().trim()
-                val pw = etPass.text.toString().trim()
-                val st = etStore.text.toString().trim()
-                if (ph.length < 9 || pw.isEmpty() || st.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "Do'kon nomi, telefon va parolni kiriting!", Toast.LENGTH_LONG).show()
+                val name = etStore.text.toString().trim()
+                if (name.isBlank()) {
+                    Toast.makeText(this@MainActivity, "Do'kon nomini kiriting!", Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
-                userPhone = ph
-                userPassword = pw
-                storeName = st
-                storeAddress = etAddr.text.toString().trim()
-                storeId = "QF-" + Math.abs(ph.hashCode() % 90000 + 10000)
-                if (subscriptionExpiryMillis <= System.currentTimeMillis()) {
-                    subscriptionExpiryMillis = System.currentTimeMillis() + (10L * 24L * 60L * 60L * 1000L)
-                }
-
-                saveSessionSynchronously(true)
-                syncStoreWithAdminServer(ph, pw)
-                renderMainWorkspace()
-                scheduleMidnightAutoExcelSaveWithSignal()
-                checkDueDatesAndSendAutoSmsForClientsAndSuppliers()
+                performOnlineLogin(etPhone.text.toString().trim(), etPass.text.toString().trim(), name, etAddr.text.toString().trim())
             }
         }
         formCard.addView(btnRegisterNew)
@@ -1517,6 +1476,73 @@ class MainActivity : AppCompatActivity() {
             background = glossyCard("#F8FAFC", "#CBD5E1", 32f)
             setPadding(34, 26, 34, 26)
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = 16 }
+        }
+    }
+
+
+    private val onlineSyncGate = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun triggerOnlineSync() {
+        if (!isLoggedIn || userPhone.isBlank() || userPassword.isBlank()) return
+        if (!onlineSyncGate.compareAndSet(false, true)) return
+        val phone = userPhone
+        val password = userPassword
+        val sid = storeId
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val client = V11OnlineSyncClient(SERVER_URL)
+                val remote = client.sync(phone, password, sid, db.exportOnlineRecords())
+                db.applyOnlineRecords(remote)
+                withContext(Dispatchers.Main) {
+                    if (isLoggedIn && storeId == sid) renderMainWorkspace()
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("QarzFyOnlineSync", "Sync failed: ${e.message}")
+            } finally {
+                onlineSyncGate.set(false)
+            }
+        }
+    }
+
+    private fun performOnlineLogin(phone: String, password: String, name: String, address: String) {
+        if (phone.length < 9 || password.isBlank()) {
+            Toast.makeText(this, "Telefon raqam va parolni kiriting!", Toast.LENGTH_LONG).show()
+            return
+        }
+        val proposedStoreId = "QF-" + Math.abs(phone.hashCode() % 90000 + 10000)
+        Toast.makeText(this, "Online hisob tekshirilmoqda...", Toast.LENGTH_SHORT).show()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val client = V11OnlineSyncClient(SERVER_URL)
+                val auth = client.login(phone, password, proposedStoreId,
+                    name.ifBlank { "Do'kon" }, address.ifBlank { "O'zbekiston" }, storeCategory, mainCurrency)
+                val remoteStoreId = auth.optString("store_id", proposedStoreId)
+                val remoteName = auth.optString("store_name", name.ifBlank { "Do'kon" })
+                val remoteAddress = auth.optString("store_address", address.ifBlank { "O'zbekiston" })
+                withContext(Dispatchers.Main) {
+                    userPhone = phone
+                    userPassword = password
+                    storeId = remoteStoreId
+                    storeName = remoteName
+                    storeAddress = remoteAddress
+                    storeCategory = auth.optString("store_category", storeCategory)
+                    mainCurrency = auth.optString("currency", mainCurrency)
+                    if (subscriptionExpiryMillis <= 0L) subscriptionExpiryMillis = System.currentTimeMillis() + 10L * 86400000L
+                    saveSessionSynchronously(true)
+                }
+                val records = client.sync(phone, password, remoteStoreId, db.exportOnlineRecords())
+                db.applyOnlineRecords(records)
+                withContext(Dispatchers.Main) {
+                    renderMainWorkspace()
+                    scheduleMidnightAutoExcelSaveWithSignal()
+                    checkDueDatesAndSendAutoSmsForClientsAndSuppliers()
+                    Toast.makeText(this@MainActivity, "Online ma'lumotlar yuklandi va saqlandi", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@MainActivity, "Online kirish amalga oshmadi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
