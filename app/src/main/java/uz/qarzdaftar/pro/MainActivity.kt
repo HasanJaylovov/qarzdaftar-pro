@@ -524,6 +524,105 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         c.close()
         return list
     }
+
+    fun exportOnlineRecords(): JSONArray {
+        val out = JSONArray()
+        val database = writableDatabase
+        for (table in listOf("clients", "transactions", "products", "employees")) {
+            database.execSQL("UPDATE $table SET sync_key=lower(hex(randomblob(16))) WHERE sync_key IS NULL OR sync_key=''")
+            database.execSQL("UPDATE $table SET updated_at=? WHERE updated_at IS NULL OR updated_at=''", arrayOf(nowStamp()))
+        }
+        fun export(type: String, sql: String, payload: (android.database.Cursor) -> JSONObject) {
+            val cursor = database.rawQuery(sql, null)
+            while (cursor.moveToNext()) {
+                out.put(JSONObject()
+                    .put("type", type)
+                    .put("key", cursor.getString(cursor.getColumnIndexOrThrow("sync_key")))
+                    .put("updated_at", cursor.getString(cursor.getColumnIndexOrThrow("updated_at")))
+                    .put("data", payload(cursor)))
+            }
+            cursor.close()
+        }
+        export("client", "SELECT * FROM clients", { c ->
+            JSONObject().put("name",c.getString(c.getColumnIndexOrThrow("name")) ?: "")
+                .put("phone",c.getString(c.getColumnIndexOrThrow("phone")) ?: "")
+                .put("bal_usd",c.getDouble(c.getColumnIndexOrThrow("bal_usd"))).put("bal_uzs",c.getLong(c.getColumnIndexOrThrow("bal_uzs")))
+                .put("folder",c.getString(c.getColumnIndexOrThrow("folder")) ?: "Barchasi").put("due_date",c.getString(c.getColumnIndexOrThrow("due_date")) ?: "")
+                .put("created_at",c.getString(c.getColumnIndexOrThrow("created_at")) ?: "").put("is_supplier",c.getInt(c.getColumnIndexOrThrow("is_supplier")))
+                .put("address",c.getString(c.getColumnIndexOrThrow("address")) ?: "")
+                .put("opening_bal_usd",c.getDouble(c.getColumnIndexOrThrow("opening_bal_usd"))).put("opening_bal_uzs",c.getLong(c.getColumnIndexOrThrow("opening_bal_uzs")))
+        })
+        export("transaction", "SELECT * FROM transactions", { c ->
+            JSONObject().put("tx_id",c.getString(c.getColumnIndexOrThrow("tx_id")) ?: "").put("kind",c.getString(c.getColumnIndexOrThrow("kind")) ?: "")
+                .put("person_name",c.getString(c.getColumnIndexOrThrow("person_name")) ?: "").put("person_phone",c.getString(c.getColumnIndexOrThrow("person_phone")) ?: "")
+                .put("amount",c.getLong(c.getColumnIndexOrThrow("amount"))).put("currency",c.getString(c.getColumnIndexOrThrow("currency")) ?: "UZS")
+                .put("date",c.getString(c.getColumnIndexOrThrow("date")) ?: "").put("due_date",c.getString(c.getColumnIndexOrThrow("due_date")) ?: "")
+                .put("note",c.getString(c.getColumnIndexOrThrow("note")) ?: "").put("status",c.getString(c.getColumnIndexOrThrow("status")) ?: "Faol")
+                .put("is_supplier",c.getInt(c.getColumnIndexOrThrow("is_supplier")))
+        })
+        export("product", "SELECT * FROM products", { c ->
+            JSONObject().put("name",c.getString(c.getColumnIndexOrThrow("name")) ?: "").put("barcode",c.getString(c.getColumnIndexOrThrow("barcode")) ?: "")
+                .put("qty",c.getInt(c.getColumnIndexOrThrow("qty"))).put("unit",c.getString(c.getColumnIndexOrThrow("unit")) ?: "dona")
+                .put("cost_price",c.getLong(c.getColumnIndexOrThrow("cost_price"))).put("sale_price",c.getLong(c.getColumnIndexOrThrow("sale_price")))
+                .put("currency",c.getString(c.getColumnIndexOrThrow("currency")) ?: "UZS").put("supplier",c.getString(c.getColumnIndexOrThrow("supplier")) ?: "")
+        })
+        export("employee", "SELECT * FROM employees", { c ->
+            JSONObject().put("name",c.getString(c.getColumnIndexOrThrow("name")) ?: "").put("phone",c.getString(c.getColumnIndexOrThrow("phone")) ?: "")
+                .put("role",c.getString(c.getColumnIndexOrThrow("role")) ?: "").put("salary_type",c.getString(c.getColumnIndexOrThrow("salary_type")) ?: "")
+        })
+        return out
+    }
+
+    fun applyOnlineRecords(records: JSONArray) {
+        val database = writableDatabase
+        database.beginTransaction()
+        try {
+            for (i in 0 until records.length()) {
+                val record = records.optJSONObject(i) ?: continue
+                val type = record.optString("type")
+                val key = record.optString("key")
+                val stamp = record.optString("updated_at")
+                val data = record.optJSONObject("data") ?: continue
+                if (key.isBlank() || stamp.isBlank()) continue
+                when (type) {
+                    "client" -> {
+                        val q=database.rawQuery("SELECT id,updated_at FROM clients WHERE sync_key=?",arrayOf(key))
+                        val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
+                        if (!found) database.execSQL("INSERT INTO clients(name,phone,bal_usd,bal_uzs,folder,due_date,created_at,is_supplier,address,sync_key,updated_at,opening_bal_usd,opening_bal_uzs) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            arrayOf(data.optString("name"),data.optString("phone"),data.optDouble("bal_usd"),data.optLong("bal_uzs"),data.optString("folder"),data.optString("due_date"),data.optString("created_at"),data.optInt("is_supplier"),data.optString("address"),key,stamp,data.optDouble("opening_bal_usd"),data.optLong("opening_bal_uzs")))
+                        else if (stamp > local) database.execSQL("UPDATE clients SET name=?,phone=?,bal_usd=?,bal_uzs=?,folder=?,due_date=?,created_at=?,is_supplier=?,address=?,updated_at=?,opening_bal_usd=?,opening_bal_uzs=? WHERE id=?",
+                            arrayOf(data.optString("name"),data.optString("phone"),data.optDouble("bal_usd"),data.optLong("bal_uzs"),data.optString("folder"),data.optString("due_date"),data.optString("created_at"),data.optInt("is_supplier"),data.optString("address"),stamp,data.optDouble("opening_bal_usd"),data.optLong("opening_bal_uzs"),id))
+                    }
+                    "transaction" -> {
+                        val q=database.rawQuery("SELECT id,updated_at FROM transactions WHERE sync_key=?",arrayOf(key))
+                        val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
+                        val a=arrayOf(data.optString("tx_id"),data.optString("kind"),data.optString("person_name"),data.optString("person_phone"),data.optLong("amount"),data.optString("currency"),data.optString("date"),data.optString("due_date"),data.optString("note"),data.optString("status"),data.optInt("is_supplier"))
+                        if (!found) database.execSQL("INSERT INTO transactions(tx_id,kind,person_name,person_phone,amount,currency,date,due_date,note,status,is_supplier,sync_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",a+arrayOf(key,stamp))
+                        else if (stamp > local) database.execSQL("UPDATE transactions SET tx_id=?,kind=?,person_name=?,person_phone=?,amount=?,currency=?,date=?,due_date=?,note=?,status=?,is_supplier=?,updated_at=? WHERE id=?",a+arrayOf(stamp,id))
+                    }
+                    "product" -> {
+                        val q=database.rawQuery("SELECT id,updated_at FROM products WHERE sync_key=?",arrayOf(key))
+                        val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
+                        val a=arrayOf(data.optString("name"),data.optString("barcode"),data.optInt("qty"),data.optString("unit"),data.optLong("cost_price"),data.optLong("sale_price"),data.optString("currency"),data.optString("supplier"))
+                        if (!found) database.execSQL("INSERT INTO products(name,barcode,qty,unit,cost_price,sale_price,currency,supplier,sync_key,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",a+arrayOf(key,stamp))
+                        else if (stamp > local) database.execSQL("UPDATE products SET name=?,barcode=?,qty=?,unit=?,cost_price=?,sale_price=?,currency=?,supplier=?,updated_at=? WHERE id=?",a+arrayOf(stamp,id))
+                    }
+                    "employee" -> {
+                        val q=database.rawQuery("SELECT id,updated_at FROM employees WHERE sync_key=?",arrayOf(key))
+                        val found=q.moveToFirst(); val id=if(found) q.getLong(0) else -1L; val local=if(found) q.getString(1) ?: "" else ""; q.close()
+                        val a=arrayOf(data.optString("name"),data.optString("phone"),data.optString("role"),data.optString("salary_type"))
+                        if (!found) database.execSQL("INSERT INTO employees(name,phone,role,salary_type,sync_key,updated_at) VALUES(?,?,?,?,?,?)",a+arrayOf(key,stamp))
+                        else if (stamp > local) database.execSQL("UPDATE employees SET name=?,phone=?,role=?,salary_type=?,updated_at=? WHERE id=?",a+arrayOf(stamp,id))
+                    }
+                }
+            }
+            database.execSQL("""UPDATE clients SET
+                bal_usd=opening_bal_usd+COALESCE((SELECT SUM(CASE WHEN t.kind='Chiqim' THEN -t.amount ELSE t.amount END) FROM transactions t WHERE t.person_name=clients.name AND t.is_supplier=clients.is_supplier AND t.currency='USD' AND t.status NOT LIKE 'O''chirildi%'),0),
+                bal_uzs=opening_bal_uzs+COALESCE((SELECT SUM(CASE WHEN t.kind='Chiqim' THEN -t.amount ELSE t.amount END) FROM transactions t WHERE t.person_name=clients.name AND t.is_supplier=clients.is_supplier AND t.currency='UZS' AND t.status NOT LIKE 'O''chirildi%'),0)""")
+            database.setTransactionSuccessful()
+        } finally { database.endTransaction() }
+    }
+
 }
 
 class MainActivity : AppCompatActivity() {
