@@ -15,6 +15,7 @@ CARD_HOLDER = "HASAN JAYLOVOV"
 MONTHLY_PRICE = 39000
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 
 def init_db():
@@ -185,7 +186,7 @@ def v11_sync():
         conn.close()
         return jsonify({"error":"Hisob tasdiqlanmadi"}), 401
     now = datetime.now().isoformat()
-    for item in incoming[:10000]:
+    for item in incoming[:50000]:
         if not isinstance(item, dict):
             continue
         kind = str(item.get("type") or "")
