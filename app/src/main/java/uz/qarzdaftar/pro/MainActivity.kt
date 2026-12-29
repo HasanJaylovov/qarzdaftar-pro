@@ -485,6 +485,22 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 db.update(table, values, "id = ?", arrayOf(rowId.toString()))
             }
         }
+        // Convert legacy V11 balances into immutable opening balances before cloud migration.
+        db.execSQL("""
+            UPDATE clients SET
+                opening_bal_usd = COALESCE(bal_usd, 0) - COALESCE((
+                    SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
+                    FROM transactions t WHERE t.person_name = clients.name
+                    AND t.is_supplier = clients.is_supplier AND t.currency = 'USD'
+                    AND t.status NOT LIKE 'O''chirildi%'
+                ), 0),
+                opening_bal_uzs = COALESCE(bal_uzs, 0) - COALESCE((
+                    SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
+                    FROM transactions t WHERE t.person_name = clients.name
+                    AND t.is_supplier = clients.is_supplier AND t.currency = 'UZS'
+                    AND t.status NOT LIKE 'O''chirildi%'
+                ), 0)
+        """.trimIndent())
     }
 
     private fun ensureSyncKey(db: SQLiteDatabase, table: String, rowId: Long): String {
