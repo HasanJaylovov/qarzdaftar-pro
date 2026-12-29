@@ -592,6 +592,63 @@ async def test_two_devices_can_alias_the_same_customer_without_replacing_identit
     assert transaction.client_id == clients[0].id
 
 @pytest.mark.asyncio
+async def test_second_device_updates_pulled_customer_and_creates_transaction(db_session):
+    session, store, user = db_session
+    device_a, device_b = uuid4(), uuid4()
+    for device_id, name in ((device_a, "Owner phone"), (device_b, "Second phone")):
+        session.add(SyncDevice(
+            store_id=store.id, device_id=device_id, user_id=user.id,
+            app_version="25.0", device_name=name,
+        ))
+    await session.commit()
+    ctx = TenantContext(user_id=user.id, store_id=store.id, role="owner", permissions="{}")
+    shared_client_key = str(uuid4())
+
+    first_client = SyncOperationInput(
+        operation_id=uuid4(), entity_type="client", local_id=shared_client_key,
+        action="upsert", expected_version=0,
+        payload={"name": "Ali", "phone": "+998901112233", "is_supplier": False,
+                 "opening_balances": {"UZS": "0", "USD": "0"}},
+    )
+    first = await push_changes(PushRequest(device_id=device_a, operations=[first_client]), ctx, session)
+    assert first.results[0].status == "accepted"
+    assert first.results[0].version == 1
+
+    # The second phone has pulled this customer's sync_key/version. It has no
+    # device-B SyncRecord yet, so the server must resolve the shared alias and
+    # apply the update to the existing domain customer instead of rejecting v1.
+    second_client = SyncOperationInput(
+        operation_id=uuid4(), entity_type="client", local_id=shared_client_key,
+        action="upsert", expected_version=1,
+        payload={"name": "Ali Updated", "phone": "+998901112233", "is_supplier": False,
+                 "opening_balances": {"UZS": "0", "USD": "0"}},
+    )
+    second = await push_changes(PushRequest(device_id=device_b, operations=[second_client]), ctx, session)
+    assert second.results[0].status == "accepted"
+    assert second.results[0].version == 2
+
+    second_transaction = SyncOperationInput(
+        operation_id=uuid4(), entity_type="transaction", local_id=str(uuid4()),
+        action="upsert", expected_version=0,
+        payload={"client_local_id": shared_client_key, "kind": "debt", "amount": "45000",
+                 "currency": "UZS", "status": "Faol", "person_name": "Ali Updated",
+                 "person_phone": "+998901112233", "is_supplier": False, "sms_enabled": False},
+    )
+    transaction_result = await push_changes(
+        PushRequest(device_id=device_b, operations=[second_transaction]), ctx, session,
+    )
+    assert transaction_result.results[0].status == "accepted"
+
+    clients = (await session.scalars(select(Client).where(Client.store_id == store.id))).all()
+    transaction = await session.scalar(select(FinancialTransaction).where(
+        FinancialTransaction.store_id == store.id
+    ))
+    assert len(clients) == 1
+    assert clients[0].name == "Ali Updated"
+    assert transaction is not None and transaction.client_id == clients[0].id
+
+
+@pytest.mark.asyncio
 async def test_push_and_pull_keep_same_local_ids_scoped_to_each_device(db_session):
     session, store, user = db_session
     device_a, device_b = uuid4(), uuid4()
