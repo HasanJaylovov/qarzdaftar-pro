@@ -135,6 +135,7 @@ def v11_login():
     conn = sqlite3.connect("qarzdaftar.db")
     conn.row_factory = sqlite3.Row
     row = conn.execute("SELECT * FROM v11_accounts WHERE phone = ?", (phone,)).fetchone()
+    created = row is None
     if row:
         if row["password_hash"] != password_hash:
             conn.close()
@@ -150,7 +151,7 @@ def v11_login():
     conn.execute("INSERT OR IGNORE INTO stores(store_id,store_name,phone,is_active,expires_at) VALUES(?,?,?,0,'2000-01-01')", (store_id,name,phone))
     conn.commit()
     conn.close()
-    return jsonify({"status":"ok","store_id":store_id,"store_name":name,"store_address":address,"store_category":category,"currency":currency})
+    return jsonify({"status":"ok","created":created,"store_id":store_id,"store_name":name,"store_address":address,"store_category":category,"currency":currency})
 
 
 @app.route("/api/v11/sync", methods=["POST"])
