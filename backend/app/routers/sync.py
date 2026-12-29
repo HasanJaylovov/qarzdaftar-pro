@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.db import get_db
-from app.models import AuditLog, DevicePairingChallenge, Membership, Role, Store, SyncChange, SyncDevice, SyncOperation, SyncRecord, User
+from app.models import AuditLog, DevicePairingChallenge, Membership, Role, Store, SyncChange, SyncDevice, SyncEntityIdentity, SyncOperation, SyncRecord, User
 from app.schemas import AuthResponse
 from app.security import create_access_token, create_refresh_token, hash_password
 from app.sync_projection import project_sync_operation
@@ -648,15 +648,30 @@ async def push_changes(
         # may not yet have a SyncRecord row under its own device_id. Resolve the
         # canonical identity and compare against the newest version across all
         # device aliases, otherwise the second phone is incorrectly treated as v0.
-        identity_ids = await db.scalars(select(SyncEntityIdentity.domain_entity_id).where(
+        domain_id = await db.scalar(select(SyncEntityIdentity.domain_entity_id).where(
             SyncEntityIdentity.store_id == ctx.store_id,
+            SyncEntityIdentity.device_id == payload.device_id,
             SyncEntityIdentity.entity_type == operation.entity_type,
             SyncEntityIdentity.local_id == operation.local_id,
-        ).distinct())
-        unique_domain_ids = set(identity_ids.all())
+        ))
+        if domain_id is None:
+            # Pulled UUID sync keys are globally unique; legacy numeric IDs are
+            # intentionally never guessed across devices.
+            try:
+                UUID(str(operation.local_id))
+            except (TypeError, ValueError):
+                pass
+            else:
+                identity_ids = await db.scalars(select(SyncEntityIdentity.domain_entity_id).where(
+                    SyncEntityIdentity.store_id == ctx.store_id,
+                    SyncEntityIdentity.entity_type == operation.entity_type,
+                    SyncEntityIdentity.local_id == operation.local_id,
+                ).distinct())
+                unique_domain_ids = set(identity_ids.all())
+                if len(unique_domain_ids) == 1:
+                    domain_id = next(iter(unique_domain_ids))
         shared_versions = []
-        if len(unique_domain_ids) == 1:
-            domain_id = next(iter(unique_domain_ids))
+        if domain_id is not None:
             version_rows = await db.scalars(
                 select(SyncRecord.version)
                 .join(SyncEntityIdentity, and_(
