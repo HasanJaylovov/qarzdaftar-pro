@@ -493,13 +493,13 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
                     FROM transactions t WHERE t.person_name = clients.name
                     AND t.is_supplier = clients.is_supplier AND t.currency = 'USD'
-                    AND t.status NOT LIKE 'O''chirildi%'
+
                 ), 0),
                 opening_bal_uzs = COALESCE(bal_uzs, 0) - COALESCE((
                     SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
                     FROM transactions t WHERE t.person_name = clients.name
                     AND t.is_supplier = clients.is_supplier AND t.currency = 'UZS'
-                    AND t.status NOT LIKE 'O''chirildi%'
+
                 ), 0)
         """.trimIndent())
     }
@@ -792,12 +792,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                     bal_usd = COALESCE(opening_bal_usd, 0) + COALESCE((
                         SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
                         FROM transactions t WHERE t.person_name = clients.name AND t.is_supplier = clients.is_supplier
-                        AND t.currency = 'USD' AND t.status NOT LIKE 'O''chirildi%'
+                        AND t.currency = 'USD'
                     ), 0),
                     bal_uzs = COALESCE(opening_bal_uzs, 0) + COALESCE((
                         SELECT SUM(CASE WHEN t.kind = 'Chiqim' THEN -t.amount ELSE t.amount END)
                         FROM transactions t WHERE t.person_name = clients.name AND t.is_supplier = clients.is_supplier
-                        AND t.currency = 'UZS' AND t.status NOT LIKE 'O''chirildi%'
+                        AND t.currency = 'UZS'
                     ), 0)
             """.trimIndent())
             saveSyncCursor(nextCursor, storeId)
