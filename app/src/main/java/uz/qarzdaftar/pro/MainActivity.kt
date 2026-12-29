@@ -221,8 +221,8 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             db.execSQL("UPDATE employees SET sync_key='employee:' || lower(trim(phone)) || ':' || lower(trim(name)) WHERE sync_key IS NULL OR sync_key=''")
             db.execSQL("UPDATE $table SET updated_at = ? WHERE updated_at IS NULL OR updated_at = ''", arrayOf(stamp))
         }
-        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_sync_key ON clients(sync_key)")
-        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_sync_key ON transactions(sync_key)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_clients_sync_key ON clients(sync_key)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_transactions_sync_key ON transactions(sync_key)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_sync_key ON products(sync_key)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_employees_sync_key ON employees(sync_key)")
         db.execSQL("""UPDATE clients SET
