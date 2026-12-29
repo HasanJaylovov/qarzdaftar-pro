@@ -1587,8 +1587,30 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, "Online ma'lumotlar yuklandi va saqlandi", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(this@MainActivity, "Online kirish amalga oshmadi: ${e.message}", Toast.LENGTH_LONG).show()
+                val localAccount = db.findAccount(phone)
+                val errorText = e.message.orEmpty()
+                if (!errorText.contains("noto'g'ri", ignoreCase = true) &&
+                    localAccount != null && localAccount["password"] == password) {
+                    withContext(Dispatchers.Main) {
+                        userPhone = phone
+                        userPassword = password
+                        storeId = localAccount["store_id"] ?: proposedStoreId
+                        storeName = localAccount["store_name"] ?: name
+                        storeAddress = localAccount["store_address"] ?: address
+                        storeCategory = localAccount["store_category"] ?: storeCategory
+                        mainCurrency = localAccount["currency"] ?: mainCurrency
+                        subscriptionExpiryMillis = localAccount["sub_expiry"]?.toLongOrNull() ?: subscriptionExpiryMillis
+                        onlineSessionVerified = false
+                        saveSessionSynchronously(true)
+                        renderMainWorkspace()
+                        onlineSyncHandler.removeCallbacks(onlineSyncPoll)
+                        onlineSyncHandler.postDelayed(onlineSyncPoll, 8000L)
+                        Toast.makeText(this@MainActivity, "Internet yo'q: V11 offline rejimda ishlayapti. Internet qaytganda sinxronlanadi.", Toast.LENGTH_LONG).show()
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@MainActivity, "Online kirish amalga oshmadi: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
