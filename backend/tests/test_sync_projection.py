@@ -33,3 +33,22 @@ def test_sync_rejects_non_boolean_supplier_flag():
         validate_sync_payload("client", "upsert", {
             "name": "Ali", "is_supplier": "false",
         })
+
+def test_employee_sync_payload_is_validated_for_offline_migration():
+    validate_sync_payload("employee", "upsert", {
+        "legacy_id": "employee-17",
+        "name": "Dilshod",
+        "phone": "+998901112233",
+        "role": "Sotuvchi",
+        "salary_type": "Oylik",
+    })
+
+
+def test_employee_sync_payload_rejects_invalid_role():
+    with pytest.raises(ValueError, match="role"):
+        validate_sync_payload("employee", "upsert", {
+            "legacy_id": "employee-17",
+            "name": "Dilshod",
+            "role": "",
+            "salary_type": "Oylik",
+        })

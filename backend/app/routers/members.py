@@ -25,7 +25,7 @@ def _member_read(membership: Membership, user: User) -> MemberRead:
         id=membership.id,
         user_id=user.id,
         full_name=user.full_name,
-        phone=user.phone,
+        phone="Kod orqali ulangan" if user.phone.startswith("K") else user.phone,
         role=membership.role.value,
         is_blocked=membership.is_blocked,
         permissions=membership.permissions,

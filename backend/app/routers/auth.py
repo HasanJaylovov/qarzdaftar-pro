@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,26 @@ from app.services.legacy_admin import (
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 SUBSCRIPTION_CACHE_TTL = timedelta(minutes=5)
+
+
+def _phone_digits(value: str) -> str:
+    digits = "".join(character for character in value if character.isdigit())
+    if len(digits) == 9:
+        return "998" + digits
+    if len(digits) == 12 and digits.startswith("998"):
+        return digits
+    return digits
+
+
+async def _find_user_by_phone(db: AsyncSession, phone: str) -> User | None:
+    """Match legacy phone formatting variants without creating a second account."""
+    digits = _phone_digits(phone)
+    stored_digits = func.regexp_replace(User.phone, r"\D", "", "g")
+    phone_match = stored_digits == digits
+    if digits.startswith("998") and len(digits) == 12:
+        # V11/V25 accounts may have been saved as a local 9-digit number.
+        phone_match = or_(phone_match, stored_digits == digits[3:])
+    return await db.scalar(select(User).where(phone_match).limit(1))
 
 
 def _auth_response(user: User, membership: Membership) -> AuthResponse:
@@ -116,7 +136,7 @@ async def _refresh_subscription_if_needed(
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 async def register_owner(payload: OwnerRegister, db: AsyncSession = Depends(get_db)):
-    existing_user = await db.scalar(select(User).where(User.phone == payload.phone))
+    existing_user = await _find_user_by_phone(db, payload.phone)
 
     if existing_user:
         # A previous attempt may have created the V25 account but lost contact
@@ -181,7 +201,7 @@ async def register_owner(payload: OwnerRegister, db: AsyncSession = Depends(get_
 
 @router.post("/login", response_model=AuthResponse | list[StoreChoice])
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)):
-    user = await db.scalar(select(User).where(User.phone == payload.phone))
+    user = await _find_user_by_phone(db, payload.phone)
     stored_hash = user.password_hash if user else DUMMY_HASH
     password_ok = verify_password(payload.password, stored_hash)
     if user is None or not password_ok or not user.is_active:

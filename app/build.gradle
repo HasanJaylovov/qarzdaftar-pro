@@ -4,6 +4,11 @@ plugins {
 }
 
 def qarzfyApiBaseUrl = project.findProperty("QARZFY_API_BASE_URL") ?: "https://qarzfy-v25-api-staging.onrender.com"
+def stableSigningPassword = System.getenv("QARZFY_KEYSTORE_PASSWORD")
+def stableSigningAlias = System.getenv("QARZFY_KEY_ALIAS")
+def stableSigningKeyPassword = System.getenv("QARZFY_KEY_PASSWORD") ?: stableSigningPassword
+def stableKeystoreFile = rootProject.file("qarzfy-upload-key.jks")
+def hasStableSigning = stableSigningPassword && stableSigningAlias && stableSigningKeyPassword && stableKeystoreFile.exists()
 
 android {
     namespace 'uz.qarzdaftar.pro'
@@ -14,17 +19,37 @@ android {
     }
 
     defaultConfig {
-        applicationId "uz.qarzdaftar.pro"
+        // Separate package lets the migration build coexist with the installed legacy app.
+        applicationId "uz.qarzdaftar.pro.migration"
         minSdk 24
         targetSdk 34
-        versionCode 250
-        versionName "25.0-OwnerPhoneSmsGateway"
-        buildConfigField "String", "API_BASE_URL", "\"${qarzfyApiBaseUrl}\""
+        versionCode 264
+        versionName "25.14-DeviceVersionFix"
+        buildConfigField "String", "API_BASE_URL", '"' + qarzfyApiBaseUrl + '"'
+    }
+
+    signingConfigs {
+        if (hasStableSigning) {
+            stable {
+                storeFile stableKeystoreFile
+                storePassword stableSigningPassword
+                keyAlias stableSigningAlias
+                keyPassword stableSigningKeyPassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasStableSigning) {
+                signingConfig signingConfigs.stable
+            }
+        }
         release {
             minifyEnabled false
+            if (hasStableSigning) {
+                signingConfig signingConfigs.stable
+            }
         }
     }
     compileOptions {

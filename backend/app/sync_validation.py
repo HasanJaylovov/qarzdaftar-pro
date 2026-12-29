@@ -28,7 +28,7 @@ def validate_sync_payload(entity_type: str, action: str, payload: dict[str, Any]
         for currency, amount in balances.items():
             if currency not in SUPPORTED_CURRENCIES:
                 raise ValueError(f"Unsupported opening-balance currency: {currency}")
-            _decimal(amount, "opening balance", allow_zero=True)
+            _decimal(amount, "opening balance", allow_zero=True, allow_negative=True)
     elif entity_type == "transaction":
         _required_text(payload, "client_local_id")
         if payload.get("kind") not in {"debt", "payment"}:
@@ -97,14 +97,19 @@ def _currency(payload: dict[str, Any]) -> None:
         raise ValueError("currency must be UZS or USD")
 
 
-def _decimal(value: Any, field: str, *, allow_zero: bool, scale: int = 2) -> Decimal:
+def _decimal(value: Any, field: str, *, allow_zero: bool, allow_negative: bool = False, scale: int = 2) -> Decimal:
     try:
         number = Decimal(str(value))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(f"{field} must be a valid decimal number")
     maximum = Decimal(10) ** (18 - scale) - Decimal(1).scaleb(-scale)
-    if not number.is_finite() or abs(number) > maximum or number < 0 or (not allow_zero and number == 0):
-        comparator = "non-negative" if allow_zero else "greater than zero"
+    if (
+        not number.is_finite()
+        or abs(number) > maximum
+        or (number < 0 and not allow_negative)
+        or (not allow_zero and number == 0)
+    ):
+        comparator = "a signed finite number" if allow_negative else ("non-negative" if allow_zero else "greater than zero")
         raise ValueError(f"{field} must be {comparator}")
     if number.as_tuple().exponent < -scale:
         raise ValueError(f"{field} has too many decimal places")
