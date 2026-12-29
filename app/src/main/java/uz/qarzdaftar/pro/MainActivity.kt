@@ -214,7 +214,10 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         ensureColumn(db, "employees", "updated_at", "TEXT")
         val stamp = nowStamp()
         for (table in listOf("clients", "transactions", "products", "employees")) {
-            db.execSQL("UPDATE $table SET sync_key = lower(hex(randomblob(16))) WHERE sync_key IS NULL OR sync_key = ''")
+            db.execSQL("UPDATE clients SET sync_key='client:' || lower(trim(name)) || ':' || is_supplier WHERE sync_key IS NULL OR sync_key=''")
+            db.execSQL("UPDATE transactions SET sync_key='tx:' || tx_id WHERE sync_key IS NULL OR sync_key=''")
+            db.execSQL("UPDATE products SET sync_key='product:' || lower(trim(name)) || ':' || lower(trim(barcode)) WHERE sync_key IS NULL OR sync_key=''")
+            db.execSQL("UPDATE employees SET sync_key='employee:' || lower(trim(phone)) || ':' || lower(trim(name)) WHERE sync_key IS NULL OR sync_key=''")
             db.execSQL("UPDATE $table SET updated_at = ? WHERE updated_at IS NULL OR updated_at = ''", arrayOf(stamp))
         }
         db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_clients_sync_key ON clients(sync_key)")
@@ -299,11 +302,12 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
             val id = c.getInt(0)
             val existingDue = c.getString(1) ?: ""
             val finalDue = if (dueDate.isNotEmpty()) dueDate else existingDue
-            db.execSQL("UPDATE clients SET phone = ?, bal_usd = ?, bal_uzs = ?, due_date = ?, updated_at = ? WHERE id = ?", arrayOf<Any>(phone.trim(), balUsd, balUzs, finalDue, nowStamp(), id))
+            db.execSQL("UPDATE clients SET phone=?,bal_usd=?,bal_uzs=?,due_date=?,updated_at=?,opening_bal_usd=?-COALESCE((SELECT SUM(CASE WHEN kind='Chiqim' THEN -amount ELSE amount END) FROM transactions WHERE person_name=? AND is_supplier=? AND currency='USD' AND status NOT LIKE 'O''chirildi%'),0),opening_bal_uzs=?-COALESCE((SELECT SUM(CASE WHEN kind='Chiqim' THEN -amount ELSE amount END) FROM transactions WHERE person_name=? AND is_supplier=? AND currency='UZS' AND status NOT LIKE 'O''chirildi%'),0) WHERE id=?",
+                arrayOf<Any>(phone.trim(),balUsd,balUzs,finalDue,nowStamp(),balUsd,cleanName,supFlag,balUzs,cleanName,supFlag,id))
         } else {
             db.execSQL(
-                "INSERT INTO clients (name, phone, bal_usd, bal_uzs, folder, due_date, created_at, is_supplier) VALUES (?, ?, ?, ?, 'Barchasi', ?, ?, ?)",
-                arrayOf<Any>(cleanName, phone.trim(), balUsd, balUzs, dueDate, createdAt.ifEmpty { nowStr() }, supFlag)
+                "INSERT INTO clients (name,phone,bal_usd,bal_uzs,folder,due_date,created_at,is_supplier,opening_bal_usd,opening_bal_uzs) VALUES(?,?,?,?,'Barchasi',?,?,?,?,?)",
+                arrayOf<Any>(cleanName,phone.trim(),balUsd,balUzs,dueDate,createdAt.ifEmpty { nowStr() },supFlag,balUsd,balUzs)
             )
         }
         c.close()
