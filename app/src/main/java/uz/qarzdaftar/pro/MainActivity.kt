@@ -1488,6 +1488,7 @@ class MainActivity : AppCompatActivity() {
 
 
     private val onlineSyncGate = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var onlineSessionVerified = false
 
     private fun triggerOnlineSync() {
         if (!isLoggedIn || userPhone.isBlank() || userPassword.isBlank()) return
@@ -1498,7 +1499,13 @@ class MainActivity : AppCompatActivity() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val client = V11OnlineSyncClient(SERVER_URL)
-                val remote = client.sync(phone, password, sid, db.exportOnlineRecords())
+                if (!onlineSessionVerified) {
+                    val auth = client.login(phone, password, sid, storeName, storeAddress, storeCategory, mainCurrency)
+                    val canonicalStoreId = auth.optString("store_id", sid)
+                    storeId = canonicalStoreId
+                    onlineSessionVerified = true
+                }
+                val remote = client.sync(phone, password, storeId, db.exportOnlineRecords())
                 db.applyOnlineRecords(remote)
                 withContext(Dispatchers.Main) {
                     if (isLoggedIn && storeId == sid) renderMainWorkspace()
@@ -1537,6 +1544,7 @@ class MainActivity : AppCompatActivity() {
                     if (subscriptionExpiryMillis <= 0L) subscriptionExpiryMillis = System.currentTimeMillis() + 10L * 86400000L
                     saveSessionSynchronously(true)
                 }
+                onlineSessionVerified = true
                 val records = client.sync(phone, password, remoteStoreId, db.exportOnlineRecords())
                 db.applyOnlineRecords(records)
                 withContext(Dispatchers.Main) {
