@@ -1171,6 +1171,14 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
                 "INSERT INTO kassa (type, category, amount, currency, pay_type, date, note, creator) VALUES ('Kirim', ?, ?, ?, 'Naqd', ?, ?, 'Avto')",
                 arrayOf<Any>(catName, Math.abs(tx.amount), tx.currency, delTime, "Qarz yopildi")
             )
+        } else {
+            // A deleted payment is mirrored online as a compensating debt event;
+            // the server ledger remains append-only and every device keeps the same net balance.
+            val reversalId = (if (tx.isSupplier) "ST-REV-" else "D-REV-") + UUID.randomUUID().toString()
+            insertTxDirect(
+                reversalId, "Chiqim", tx.personName, tx.personPhone, tx.amount, tx.currency,
+                delTime, tx.dueDate, "Bekor qilingan to'lov (${tx.txId})", "Faol", tx.isSupplier
+            )
         }
 
         val supFlag = if (tx.isSupplier) 1 else 0
