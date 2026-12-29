@@ -377,7 +377,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
         val safeLimit = limit.coerceIn(1, 100)
         val now = System.currentTimeMillis()
         val c = readableDatabase.rawQuery(
-            "SELECT operation_id, entity_type, entity_local_id, operation_type, expected_version, payload_json, created_at, attempt_count FROM sync_outbox WHERE state = 'pending' AND next_attempt_at <= ? ORDER BY CAST(created_at AS INTEGER) ASC, rowid ASC LIMIT ?",
+            "SELECT operation_id, entity_type, entity_local_id, operation_type, expected_version, payload_json, created_at, attempt_count FROM sync_outbox WHERE state = 'pending' AND entity_type <> 'cash_entry' AND next_attempt_at <= ? ORDER BY CAST(created_at AS INTEGER) ASC, rowid ASC LIMIT ?",
             arrayOf(now.toString(), safeLimit.toString())
         )
         val result = mutableListOf<SyncOutboxOperation>()
@@ -400,7 +400,7 @@ class QarzFyDatabase(private val ctx: Context) : SQLiteOpenHelper(ctx, "qarzfy_m
     fun getPendingSyncCount(): Int {
         return android.database.DatabaseUtils.longForQuery(
             readableDatabase,
-            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending'",
+            "SELECT COUNT(*) FROM sync_outbox WHERE state = 'pending' AND entity_type <> 'cash_entry'",
             null
         ).toInt()
     }
