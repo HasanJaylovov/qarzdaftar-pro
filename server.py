@@ -151,7 +151,7 @@ def v11_login():
     row = conn.execute("SELECT * FROM v11_accounts WHERE phone = ?", (phone,)).fetchone()
     created = row is None
     if row:
-        if not _v11_password_matches(password, row["password_hash"):
+        if not _v11_password_matches(password, row["password_hash"]):
             conn.close()
             return jsonify({"error": "Telefon raqam yoki parol noto'g'ri"}), 401
         store_id = row["store_id"]
