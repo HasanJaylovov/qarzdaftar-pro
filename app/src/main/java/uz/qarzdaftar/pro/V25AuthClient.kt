@@ -45,13 +45,14 @@ class V25AuthClient(
     }
 
     fun register(phone: String, fullName: String, storeName: String, password: String): Session {
-        require(phone.trim().length in 7..24) { "Telefon raqamini tekshiring." }
+        val normalizedPhone = normalizePhone(phone)
+        require(normalizedPhone.length in 7..24) { "Telefon raqamini tekshiring." }
         require(fullName.trim().length in 2..160) { "Ism-familiya kamida 2 belgidan iborat bo‘lsin." }
         require(storeName.trim().length in 2..160) { "Do‘kon nomi kamida 2 belgidan iborat bo‘lsin." }
         require(password.length in 10..128) { "Parol 10–128 belgidan iborat bo‘lishi kerak." }
 
         val body = JSONObject()
-            .put("phone", phone.trim())
+            .put("phone", normalizedPhone)
             .put("full_name", fullName.trim())
             .put("store_name", storeName.trim())
             .put("password", password)
@@ -65,11 +66,12 @@ class V25AuthClient(
     }
 
     fun login(phone: String, password: String, storeId: String? = null): LoginResult {
-        require(phone.trim().length in 7..24) { "Telefon raqamini tekshiring." }
+        val normalizedPhone = normalizePhone(phone)
+        require(normalizedPhone.length in 7..24) { "Telefon raqamini tekshiring." }
         require(password.isNotEmpty()) { "Parolni kiriting." }
 
         val body = JSONObject()
-            .put("phone", phone.trim())
+            .put("phone", normalizedPhone)
             .put("password", password)
         if (!storeId.isNullOrBlank()) body.put("store_id", storeId)
 
@@ -87,6 +89,16 @@ class V25AuthClient(
             LoginResult.SelectStore(stores)
         } else {
             LoginResult.Authenticated(parseSession(response))
+        }
+    }
+
+    private fun normalizePhone(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return when {
+            digits.length == 9 -> "+998$digits"
+            digits.length == 12 && digits.startsWith("998") -> "+$digits"
+            digits.length in 7..24 -> "+$digits"
+            else -> raw.trim()
         }
     }
 
