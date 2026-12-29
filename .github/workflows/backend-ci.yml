@@ -8,6 +8,7 @@ on:
       - feature/qarzfy-owner-phone-sms-gateway
       - fix/qarzfy-ledger-migration-hardening
       - fix/qarzfy-sync-employee-pull
+      - feature/qarzfy-android-bidirectional-sync
   pull_request:
     paths:
       - "backend/**"
